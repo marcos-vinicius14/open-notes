@@ -9,7 +9,7 @@ use tempfile::NamedTempFile;
 
 use crate::error::CoreError;
 
-const CAJUEIRO_DIR: &str = ".cajueiro";
+const OPEN_NOTES_DIR: &str = ".open-notes";
 const LOCAL_DIR: &str = "local";
 const GITIGNORE_FILE: &str = ".gitignore";
 const CONFIG_FILE: &str = "config.json";
@@ -19,7 +19,7 @@ fn default_schema_version() -> u32 {
     1
 }
 
-/// Portable Vault configuration stored in `.cajueiro/config.json`.
+/// Portable Vault configuration stored in `.open-notes/config.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultConfig {
@@ -74,14 +74,14 @@ pub struct NoteDocument {
     pub content: String,
 }
 
-/// A user-chosen directory on disk containing Notes, subfolders, and `.cajueiro` metadata.
+/// A user-chosen directory on disk containing Notes, subfolders, and `.open-notes` metadata.
 #[derive(Debug, Clone)]
 pub struct Vault {
     root: PathBuf,
 }
 
 impl Vault {
-    /// Opens an existing directory as a Vault, initializing `.cajueiro` metadata non-destructively.
+    /// Opens an existing directory as a Vault, initializing `.open-notes` metadata non-destructively.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, CoreError> {
         let root = root.as_ref();
         if !root.exists() {
@@ -92,13 +92,13 @@ impl Vault {
         }
 
         let canonical_root = fs::canonicalize(root)?;
-        initialize_cajueiro_layout(&canonical_root)?;
+        initialize_open_notes_layout(&canonical_root)?;
         Ok(Self {
             root: canonical_root,
         })
     }
 
-    /// Creates a new Vault directory if absent and initializes `.cajueiro` metadata non-destructively.
+    /// Creates a new Vault directory if absent and initializes `.open-notes` metadata non-destructively.
     pub fn create(root: impl AsRef<Path>) -> Result<Self, CoreError> {
         let root = root.as_ref();
         if root.exists() && !root.is_dir() {
@@ -106,7 +106,7 @@ impl Vault {
         }
         fs::create_dir_all(root)?;
         let canonical_root = fs::canonicalize(root)?;
-        initialize_cajueiro_layout(&canonical_root)?;
+        initialize_open_notes_layout(&canonical_root)?;
         Ok(Self {
             root: canonical_root,
         })
@@ -372,8 +372,8 @@ fn compare_tree_entries(a: &TreeEntry, b: &TreeEntry) -> Ordering {
     }
 }
 
-fn initialize_cajueiro_layout(root: &Path) -> Result<(), CoreError> {
-    let meta_dir = root.join(CAJUEIRO_DIR);
+fn initialize_open_notes_layout(root: &Path) -> Result<(), CoreError> {
+    let meta_dir = root.join(OPEN_NOTES_DIR);
     let local_dir = meta_dir.join(LOCAL_DIR);
     fs::create_dir_all(&local_dir)?;
 

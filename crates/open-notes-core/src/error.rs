@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Domain and I/O errors produced by `cajueiro-core`.
+/// Domain and I/O errors produced by `open-notes-core`.
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("vault not found: {0}")]

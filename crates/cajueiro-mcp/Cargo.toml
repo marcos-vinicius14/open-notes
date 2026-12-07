@@ -1,9 +1,0 @@
-[package]
-name = "cajueiro-mcp"
-description = "Cajueiro local MCP bridge binary"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-cajueiro-core.workspace = true
