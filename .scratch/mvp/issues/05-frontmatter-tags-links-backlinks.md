@@ -10,5 +10,5 @@
 - [ ] Inline tags (including hierarchical, e.g. `#study/rust`) and **Frontmatter** tags are searchable and filterable
 - [ ] Wikilinks (with optional alias) and relative Markdown links are resolved; clicking navigates or creates the target **Note**
 - [ ] **Backlinks** panel lists every **Note** linking to the open **Note**
-- [ ] Renaming or moving a **Note** inside Cajueiro rewrites matching wikilinks and relative links across the **Vault**
+- [ ] Renaming or moving a **Note** inside Open Notes rewrites matching wikilinks and relative links across the **Vault**
 - [ ] Core seam tests cover parsing, resolution, and link rewriting; UI seam tests cover navigation and the panel

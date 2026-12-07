@@ -13,6 +13,6 @@ Notes remain plain `.md` files on disk by default, while users can opt specific 
 
 ## Consequences
 
-- Plain Notes stay 100% portable and inspectable outside Cajueiro.
+- Plain Notes stay 100% portable and inspectable outside Open Notes.
 - Searching Protected Notes requires in-memory search while unlocked (or a separate encrypted index) rather than sharing the plaintext FTS5 index.
 - Every Plugin and MCP integration must honor the protected-note boundary from day one, even though encryption ships post-MVP.

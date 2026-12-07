@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Roadmap & Architecture Decisions
-    url: https://github.com/marcos-vinicius14/cajueiro/blob/main/docs/roadmap.md
+    url: https://github.com/marcos-vinicius14/open-notes/blob/main/docs/roadmap.md
     about: Check planned MVP and post-MVP milestones before opening a new request.

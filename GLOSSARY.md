@@ -1,4 +1,4 @@
-# Cajueiro
+# Open Notes
 
 A local-first, modular desktop application for personal notes and study, built around plain Markdown files and optional plugins.
 

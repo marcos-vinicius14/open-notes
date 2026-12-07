@@ -26,7 +26,7 @@ flowchart LR
 | 05 | [Frontmatter, Tags, Wikilinks & Backlinks](../.scratch/mvp/issues/05-frontmatter-tags-links-backlinks.md) | 03, 04 | **Frontmatter**, tags, link navigation, **Backlinks** panel, link rewriting on rename |
 | 06 | [Filesystem Watcher & Conflicts](../.scratch/mvp/issues/06-filesystem-watcher-and-conflicts.md) | 04 | Live sync with external edits, auto-reload, conflict banner |
 | 07 | [Plugin Registry & Capability Gate](../.scratch/mvp/issues/07-plugin-registry-and-capability-gate.md) | 04 | Per-**Vault** **Plugins**, **Capability** gate, protected boundary, settings view |
-| 08 | [MCP Read Tools & Stdio Bridge](../.scratch/mvp/issues/08-mcp-read-tools-and-stdio-bridge.md) | 05, 07 | Authenticated local MCP server, read tools, `cajueiro-mcp` with closed-app read-only fallback |
+| 08 | [MCP Read Tools & Stdio Bridge](../.scratch/mvp/issues/08-mcp-read-tools-and-stdio-bridge.md) | 05, 07 | Authenticated local MCP server, read tools, `open-notes-mcp` with closed-app read-only fallback |
 | 09 | [MCP Writes & Change Proposals](../.scratch/mvp/issues/09-mcp-writes-and-change-proposals.md) | 08 | Controlled writes, **Change Proposals** with diff approval UI |
 
 ## After MVP
