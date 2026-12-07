@@ -1,7 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
 import { FilePlus2 } from "lucide-react";
 import { tokens } from "../styles/tokens.stylex";
-import { CajueiroMark } from "./CajueiroMark";
+import { OpenNotesMark } from "./OpenNotesMark";
 
 interface EmptyEditorStateProps {
   vaultName: string;
@@ -69,7 +69,7 @@ export function EmptyEditorState({
   return (
     <div {...stylex.props(styles.container)}>
       <div {...stylex.props(styles.markWrap)}>
-        <CajueiroMark size={36} />
+        <OpenNotesMark size={36} />
       </div>
       <h2 {...stylex.props(styles.vaultLabel)}>{vaultName}</h2>
       <p {...stylex.props(styles.subtitle)}>

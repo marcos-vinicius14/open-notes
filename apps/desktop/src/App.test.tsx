@@ -27,7 +27,7 @@ describe("App UI Seam", () => {
     render(<App client={client} />);
 
     expect(
-      await screen.findByRole("heading", { name: "Cajueiro" }),
+      await screen.findByRole("heading", { name: "Open Notes" }),
     ).toBeInTheDocument();
     const openBtn = screen.getByRole("button", { name: /open vault/i });
     await user.click(openBtn);
