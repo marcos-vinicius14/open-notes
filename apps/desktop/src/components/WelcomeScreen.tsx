@@ -3,7 +3,7 @@ import { FolderOpen, FolderPlus, Trash2 } from "lucide-react";
 import type { RecentVault } from "../ipc";
 import type { SessionError } from "../state/useVaultSession";
 import { tokens } from "../styles/tokens.stylex";
-import { CajueiroMark } from "./CajueiroMark";
+import { OpenNotesMark } from "./OpenNotesMark";
 import { ErrorBanner } from "./ErrorBanner";
 
 interface WelcomeScreenProps {
@@ -242,8 +242,8 @@ export function WelcomeScreen({
       <main {...stylex.props(styles.center)}>
         <div {...stylex.props(styles.card)}>
           <div {...stylex.props(styles.header)}>
-            <CajueiroMark size={40} />
-            <h1 {...stylex.props(styles.title)}>Cajueiro</h1>
+            <OpenNotesMark size={40} />
+            <h1 {...stylex.props(styles.title)}>Open Notes</h1>
             <p {...stylex.props(styles.subtitle)}>
               Local-first Markdown Notes stored as plain files on your disk.
             </p>

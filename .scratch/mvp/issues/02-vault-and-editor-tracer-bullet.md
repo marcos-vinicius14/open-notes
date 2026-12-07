@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] Creating or opening a folder as a **Vault** initializes portable config and a gitignored local-state directory under `.cajueiro`
+- [ ] Creating or opening a folder as a **Vault** initializes portable config and a gitignored local-state directory under `.open-notes`
 - [ ] Opening an existing folder of `.md` files works without converting or modifying them
 - [ ] Recent **Vaults** are remembered and the user can switch between them
 - [ ] File tree lists folders and **Notes** of the active **Vault**

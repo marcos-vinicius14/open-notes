@@ -1,0 +1,9 @@
+[package]
+name = "open-notes-mcp"
+description = "Open Notes local MCP bridge binary"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+open-notes-core.workspace = true

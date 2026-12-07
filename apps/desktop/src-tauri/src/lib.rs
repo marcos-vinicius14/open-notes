@@ -2,9 +2,9 @@ use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 
-use cajueiro_core::error::ErrorPayload;
-use cajueiro_core::recent::{RecentVault, RecentVaultsStore};
-use cajueiro_core::vault::{NoteDocument, TreeEntry, Vault, VaultInfo};
+use open_notes_core::error::ErrorPayload;
+use open_notes_core::recent::{RecentVault, RecentVaultsStore};
+use open_notes_core::vault::{NoteDocument, TreeEntry, Vault, VaultInfo};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
@@ -235,7 +235,7 @@ pub fn run() {
             create_note,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Cajueiro");
+        .expect("error while running Open Notes");
 }
 
 #[cfg(test)]
@@ -303,7 +303,7 @@ mod tests {
         let state = test_state(&temp);
         state.create_vault(vault_path.to_str().unwrap()).unwrap();
 
-        fs::write(vault_path.join(".cajueiro/config.json"), "{ broken").unwrap();
+        fs::write(vault_path.join(".open-notes/config.json"), "{ broken").unwrap();
 
         let restarted = test_state(&temp);
         let startup = restarted.get_startup_state().unwrap();

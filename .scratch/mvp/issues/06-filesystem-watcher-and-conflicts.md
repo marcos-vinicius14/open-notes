@@ -1,6 +1,6 @@
 # 06: External Filesystem Watcher & Editor Conflict Handling
 
-**What to build:** The disk stays the source of truth while the app is open: edits, renames, and deletions made outside Cajueiro (Git, other editors) update the **Index** live; an open **Note** reloads automatically when there are no unsaved edits, or shows a conflict choice when there are.
+**What to build:** The disk stays the source of truth while the app is open: edits, renames, and deletions made outside Open Notes (Git, other editors) update the **Index** live; an open **Note** reloads automatically when there are no unsaved edits, or shows a conflict choice when there are.
 
 **Blocked by:** 04
 

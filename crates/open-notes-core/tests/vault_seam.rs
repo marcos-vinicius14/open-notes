@@ -1,27 +1,27 @@
 use std::fs;
 use std::path::Path;
 
-use cajueiro_core::error::{CoreError, ErrorPayload};
-use cajueiro_core::recent::RecentVaultsStore;
-use cajueiro_core::vault::{TreeEntry, Vault};
+use open_notes_core::error::{CoreError, ErrorPayload};
+use open_notes_core::recent::RecentVaultsStore;
+use open_notes_core::vault::{TreeEntry, Vault};
 use tempfile::TempDir;
 
 #[test]
-fn create_vault_initializes_cajueiro_layout_and_returns_info() {
+fn create_vault_initializes_open_notes_layout_and_returns_info() {
     let dir = TempDir::new().unwrap();
     let vault_path = dir.path().join("My Notes");
 
     let vault = Vault::create(&vault_path).unwrap();
 
     assert!(vault_path.is_dir());
-    assert!(vault_path.join(".cajueiro").is_dir());
-    assert!(vault_path.join(".cajueiro/local").is_dir());
+    assert!(vault_path.join(".open-notes").is_dir());
+    assert!(vault_path.join(".open-notes/local").is_dir());
     assert_eq!(
-        fs::read_to_string(vault_path.join(".cajueiro/.gitignore")).unwrap(),
+        fs::read_to_string(vault_path.join(".open-notes/.gitignore")).unwrap(),
         "local/\n"
     );
 
-    let config_raw = fs::read_to_string(vault_path.join(".cajueiro/config.json")).unwrap();
+    let config_raw = fs::read_to_string(vault_path.join(".open-notes/config.json")).unwrap();
     let config_json: serde_json::Value = serde_json::from_str(&config_raw).unwrap();
     assert_eq!(config_json["schemaVersion"], 1);
 
@@ -44,12 +44,12 @@ fn open_existing_folder_leaves_notes_byte_identical_and_preserves_unknown_config
     let note_path = dir.path().join("existing.md");
     fs::write(&note_path, note_bytes).unwrap();
 
-    fs::create_dir_all(dir.path().join(".cajueiro")).unwrap();
+    fs::create_dir_all(dir.path().join(".open-notes")).unwrap();
     let original_config =
         "{\n  \"schemaVersion\": 1,\n  \"futureFlag\": true,\n  \"plugins\": [\"daily\"]\n}\n";
-    fs::write(dir.path().join(".cajueiro/config.json"), original_config).unwrap();
+    fs::write(dir.path().join(".open-notes/config.json"), original_config).unwrap();
     fs::write(
-        dir.path().join(".cajueiro/.gitignore"),
+        dir.path().join(".open-notes/.gitignore"),
         "local/\n# custom entry\n",
     )
     .unwrap();
@@ -58,11 +58,11 @@ fn open_existing_folder_leaves_notes_byte_identical_and_preserves_unknown_config
 
     assert_eq!(fs::read(&note_path).unwrap(), note_bytes);
     assert_eq!(
-        fs::read_to_string(dir.path().join(".cajueiro/.gitignore")).unwrap(),
+        fs::read_to_string(dir.path().join(".open-notes/.gitignore")).unwrap(),
         "local/\n# custom entry\n"
     );
     let config_json: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(dir.path().join(".cajueiro/config.json")).unwrap(),
+        &fs::read_to_string(dir.path().join(".open-notes/config.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(config_json["schemaVersion"], 1);
@@ -91,8 +91,8 @@ fn open_and_create_report_typed_errors_and_error_payload_codes() {
     assert_eq!(ErrorPayload::from(&err_create).code, "NOT_A_DIRECTORY");
 
     let corrupt_dir = dir.path().join("corrupt");
-    fs::create_dir_all(corrupt_dir.join(".cajueiro")).unwrap();
-    fs::write(corrupt_dir.join(".cajueiro/config.json"), "{ not json").unwrap();
+    fs::create_dir_all(corrupt_dir.join(".open-notes")).unwrap();
+    fs::write(corrupt_dir.join(".open-notes/config.json"), "{ not json").unwrap();
 
     let err_corrupt = Vault::open(&corrupt_dir).unwrap_err();
     assert!(matches!(err_corrupt, CoreError::ConfigCorrupted { .. }));

@@ -1,12 +1,12 @@
-# Cajueiro
+# Open Notes
 
-A local-first, modular desktop app for personal notes and study. Your **Notes** are plain Markdown files living in **Vaults** (ordinary folders on your disk). Functionality is extended by optional **Plugins** that run under explicit, user-granted **Capabilities**, and a local MCP bridge (`cajueiro-mcp`) lets AI tools work with your Vault without leaving your machine.
+A local-first, modular desktop app for personal notes and study. Your **Notes** are plain Markdown files living in **Vaults** (ordinary folders on your disk). Functionality is extended by optional **Plugins** that run under explicit, user-granted **Capabilities**, and a local MCP bridge (`open-notes-mcp`) lets AI tools work with your Vault without leaving your machine.
 
 > **Status: pre-alpha.** Nothing is stable yet; expect breaking changes.
 
 ## Tech stack
 
-- **Rust** workspace: `cajueiro-core` (UI-agnostic library, no Tauri dependency), `cajueiro-desktop` (Tauri v2 shell), `cajueiro-mcp` (local MCP bridge binary)
+- **Rust** workspace: `open-notes-core` (UI-agnostic library, no Tauri dependency), `open-notes-desktop` (Tauri v2 shell), `open-notes-mcp` (local MCP bridge binary)
 - **Tauri v2** desktop shell
 - **TypeScript + React 18 + StyleX + CodeMirror 6** frontend built with Vite
 - **pnpm** workspaces
@@ -16,10 +16,10 @@ A local-first, modular desktop app for personal notes and study. Your **Notes** 
 ```
 Cargo.toml              Rust workspace
 package.json            pnpm workspace root
-crates/cajueiro-core/   core library
-crates/cajueiro-mcp/    MCP bridge binary
+crates/open-notes-core/   core library
+crates/open-notes-mcp/    MCP bridge binary
 apps/desktop/           React + TS frontend
-apps/desktop/src-tauri/ Tauri v2 shell (crate cajueiro-desktop)
+apps/desktop/src-tauri/ Tauri v2 shell (crate open-notes-desktop)
 ```
 
 ## Prerequisites
@@ -56,7 +56,7 @@ make build    # build the production desktop frontend bundle
 pnpm install                          # install frontend deps & register pre-commit hooks
 pnpm tauri dev                        # build and launch the desktop app with hot reload
 pnpm tauri build                      # production build + installers
-cargo run -p cajueiro-mcp -- --version  # run the MCP bridge
+cargo run -p open-notes-mcp -- --version  # run the MCP bridge
 cargo test --workspace                # Rust tests
 ```
 

@@ -1,13 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
-/** Mirrors `cajueiro_core::vault::VaultInfo` (serde camelCase). */
+/** Mirrors `open_notes_core::vault::VaultInfo` (serde camelCase). */
 export interface VaultInfo {
   name: string;
   path: string;
 }
 
-/** Mirrors `cajueiro_core::vault::TreeEntry` (serde tagged camelCase). */
+/** Mirrors `open_notes_core::vault::TreeEntry` (serde tagged camelCase). */
 export type TreeEntry =
   | {
       kind: "folder";
@@ -21,14 +21,14 @@ export type TreeEntry =
       relativePath: string;
     };
 
-/** Mirrors `cajueiro_core::vault::NoteDocument` (serde camelCase). */
+/** Mirrors `open_notes_core::vault::NoteDocument` (serde camelCase). */
 export interface NoteDocument {
   relativePath: string;
   name: string;
   content: string;
 }
 
-/** Mirrors `cajueiro_core::recent::RecentVault` (serde camelCase). */
+/** Mirrors `open_notes_core::recent::RecentVault` (serde camelCase). */
 export interface RecentVault {
   path: string;
   name: string;
@@ -36,31 +36,31 @@ export interface RecentVault {
   exists: boolean;
 }
 
-/** Mirrors `cajueiro_desktop_lib::VaultSession` (serde camelCase). */
+/** Mirrors `open_notes_desktop_lib::VaultSession` (serde camelCase). */
 export interface VaultSession {
   info: VaultInfo;
   tree: TreeEntry[];
 }
 
-/** Mirrors `cajueiro_desktop_lib::StartupState` (serde camelCase). */
+/** Mirrors `open_notes_desktop_lib::StartupState` (serde camelCase). */
 export interface StartupState {
   activeVault: VaultSession | null;
   recentVaults: RecentVault[];
 }
 
-/** Mirrors `cajueiro_desktop_lib::VaultSwitchResult` (serde camelCase). */
+/** Mirrors `open_notes_desktop_lib::VaultSwitchResult` (serde camelCase). */
 export interface VaultSwitchResult {
   vault: VaultSession;
   recentVaults: RecentVault[];
 }
 
-/** Mirrors `cajueiro_desktop_lib::CreateNoteResult` (serde camelCase). */
+/** Mirrors `open_notes_desktop_lib::CreateNoteResult` (serde camelCase). */
 export interface CreateNoteResult {
   note: NoteDocument;
   tree: TreeEntry[];
 }
 
-/** Mirrors `cajueiro_core::error::ErrorPayload` (serde camelCase). */
+/** Mirrors `open_notes_core::error::ErrorPayload` (serde camelCase). */
 export interface IpcError {
   code: string;
   message: string;

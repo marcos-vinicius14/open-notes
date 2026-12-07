@@ -1,6 +1,6 @@
-# Contributing to Cajueiro
+# Contributing to Open Notes
 
-Thank you for your interest in contributing to **Cajueiro**! We appreciate bug reports, documentation improvements, design feedback, and pull requests.
+Thank you for your interest in contributing to **Open Notes**! We appreciate bug reports, documentation improvements, design feedback, and pull requests.
 
 Please note that this project follows a [Code of Conduct](CODE_OF_CONDUCT.md). By participating, you agree to uphold its standards.
 
@@ -8,7 +8,7 @@ Please note that this project follows a [Code of Conduct](CODE_OF_CONDUCT.md). B
 
 ## Before You Start
 
-- **Roadmap & Issues**: Check the open [GitHub Issues](https://github.com/marcos-vinicius14/cajueiro/issues) and [docs/roadmap.md](docs/roadmap.md). Look for `good first issue` or `help wanted` labels if you are getting started.
+- **Roadmap & Issues**: Check the open [GitHub Issues](https://github.com/marcos-vinicius14/open-notes/issues) and [docs/roadmap.md](docs/roadmap.md). Look for `good first issue` or `help wanted` labels if you are getting started.
 - **Domain Language**: Read [GLOSSARY.md](GLOSSARY.md) so code, UI strings, and documentation use our canonical terms (**Vault**, **Note**, **Frontmatter**, **Backlink**, **Protected Note**, **Index**, **Plugin**, **Capability**, **Change Proposal**, **Backup**, **Sync**).
 - **Architecture Decisions**: Review [docs/adr/](docs/adr/) for key trade-offs governing the project.
 - **Language**: All code, comments, commit messages, PR descriptions, and documentation are written in **English**.
@@ -38,7 +38,7 @@ On Windows (or without `make`), run `pnpm install` followed by `pnpm tauri dev`.
 
 ## Architecture & Coding Guidelines
 
-- **Keep `cajueiro-core` UI-agnostic**: `crates/cajueiro-core` must never depend on Tauri or GUI APIs so it remains reusable by both `cajueiro-desktop` and `cajueiro-mcp`.
+- **Keep `open-notes-core` UI-agnostic**: `crates/open-notes-core` must never depend on Tauri or GUI APIs so it remains reusable by both `open-notes-desktop` and `open-notes-mcp`.
 - **Frontend (`apps/desktop`)**: React 18 + TypeScript + **StyleX** (`@stylexjs/stylex` via `@stylexjs/unplugin`, design tokens in `src/styles/tokens.stylex.ts` and `src/styles/themes.stylex.ts`) + **CodeMirror 6**. Keep UI components accessible by keyboard and screen readers.
 - **Testing seams**:
   - Rust core & MCP tests run against **real temporary directories on disk** (never mock the filesystem or SQLite).

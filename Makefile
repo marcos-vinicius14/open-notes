@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 
-DEV_PID_FILE := /tmp/cajueiro-dev.pid
-DEV_LOG_FILE := /tmp/cajueiro-dev.log
+DEV_PID_FILE := /tmp/open-notes-dev.pid
+DEV_LOG_FILE := /tmp/open-notes-dev.log
 DEV_PORT := 1420
 
 .PHONY: help setup dev up down status logs verify build
@@ -19,12 +19,12 @@ dev: ## Start the Tauri desktop app in the foreground (Ctrl+C to stop)
 
 up: ## Start the Tauri desktop app in the background
 	@if [ -f "$(DEV_PID_FILE)" ] && kill -0 "$$(cat "$(DEV_PID_FILE)")" 2>/dev/null; then \
-		echo "Cajueiro dev environment is already running (PGID $$(cat "$(DEV_PID_FILE)"))."; \
+		echo "Open Notes dev environment is already running (PGID $$(cat "$(DEV_PID_FILE)"))."; \
 		exit 0; \
 	fi
 	@rm -f "$(DEV_PID_FILE)"
 	@test -d node_modules || pnpm install
-	@echo "Starting Cajueiro dev environment (logs: $(DEV_LOG_FILE))..."
+	@echo "Starting Open Notes dev environment (logs: $(DEV_LOG_FILE))..."
 	@setsid pnpm tauri dev >"$(DEV_LOG_FILE)" 2>&1 < /dev/null & \
 		PID=$$!; \
 		echo "$$PID" > "$(DEV_PID_FILE)"; \
@@ -34,7 +34,7 @@ down: ## Stop the local Tauri desktop app and Vite dev server
 	@if [ -f "$(DEV_PID_FILE)" ]; then \
 		PGID="$$(cat "$(DEV_PID_FILE)")"; \
 		if kill -0 "$$PGID" 2>/dev/null; then \
-			echo "Stopping Cajueiro dev process group (PGID $$PGID)..."; \
+			echo "Stopping Open Notes dev process group (PGID $$PGID)..."; \
 			kill -TERM -- "-$$PGID" 2>/dev/null || kill -TERM "$$PGID" 2>/dev/null || true; \
 			for _ in 1 2 3 4 5; do \
 				kill -0 "$$PGID" 2>/dev/null || break; \
@@ -52,7 +52,7 @@ down: ## Stop the local Tauri desktop app and Vite dev server
 		PIDS="$$(lsof -ti tcp:$(DEV_PORT) 2>/dev/null || true)"; \
 		[ -n "$$PIDS" ] && kill -TERM $$PIDS 2>/dev/null || true; \
 	fi
-	@echo "Cajueiro local environment stopped."
+	@echo "Open Notes local environment stopped."
 
 status: ## Check whether the local dev environment is running
 	@if [ -f "$(DEV_PID_FILE)" ] && kill -0 "$$(cat "$(DEV_PID_FILE)")" 2>/dev/null; then \

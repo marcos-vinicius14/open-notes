@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an improvement or new capability for Cajueiro
+about: Suggest an improvement or new capability for Open Notes
 title: "feat: "
 labels: enhancement
 assignees: ""
@@ -12,7 +12,7 @@ What workflow or need is not well served today?
 
 ## Proposed solution
 
-Describe how you envision this working in Cajueiro (keeping local-first plain Markdown **Notes** and capability-gated **Plugins** in mind).
+Describe how you envision this working in Open Notes (keeping local-first plain Markdown **Notes** and capability-gated **Plugins** in mind).
 
 ## Alternatives considered
 

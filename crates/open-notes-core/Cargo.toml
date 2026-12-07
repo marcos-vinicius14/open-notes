@@ -1,6 +1,6 @@
 [package]
-name = "cajueiro-core"
-description = "Cajueiro core library (UI-agnostic, no Tauri dependency)"
+name = "open-notes-core"
+description = "Open Notes core library (UI-agnostic, no Tauri dependency)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

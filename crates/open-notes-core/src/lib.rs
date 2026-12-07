@@ -1,4 +1,4 @@
-//! Cajueiro core library. Must stay free of any Tauri/UI dependency.
+//! Open Notes core library. Must stay free of any Tauri/UI dependency.
 
 pub mod error;
 pub mod recent;

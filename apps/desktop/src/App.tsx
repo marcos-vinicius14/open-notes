@@ -38,7 +38,7 @@ export function App({ client = tauriVaultClient }: AppProps) {
       {...stylex.props(resolvedTheme === "dark" && darkTheme, styles.root)}
     >
       {session.isLoadingStartup ? (
-        <div {...stylex.props(styles.loading)}>Loading Cajueiro…</div>
+        <div {...stylex.props(styles.loading)}>Loading Open Notes…</div>
       ) : session.vault ? (
         <AppShell
           vault={session.vault}

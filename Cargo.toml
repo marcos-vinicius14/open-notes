@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cajueiro-core", "crates/cajueiro-mcp", "apps/desktop/src-tauri"]
+members = ["crates/open-notes-core", "crates/open-notes-mcp", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,7 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-cajueiro-core = { path = "crates/cajueiro-core" }
+open-notes-core = { path = "crates/open-notes-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
-const THEME_STORAGE_KEY = "cajueiro:ui:v1:theme";
+const THEME_STORAGE_KEY = "open-notes:ui:v1:theme";
 const DARK_MEDIA_QUERY = "(prefers-color-scheme: dark)";
 
 function readStoredPreference(): ThemePreference {

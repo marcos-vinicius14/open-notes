@@ -3,7 +3,7 @@ import { Check, ChevronDown, FolderOpen, FolderPlus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { RecentVault, VaultInfo } from "../ipc";
 import { tokens } from "../styles/tokens.stylex";
-import { CajueiroMark } from "./CajueiroMark";
+import { OpenNotesMark } from "./OpenNotesMark";
 
 interface VaultSwitcherProps {
   activeVault: VaultInfo;
@@ -175,7 +175,7 @@ export function VaultSwitcher({
         onClick={() => setOpen((prev) => !prev)}
         {...stylex.props(styles.trigger)}
       >
-        <CajueiroMark size={18} />
+        <OpenNotesMark size={18} />
         <span {...stylex.props(styles.triggerName)}>{activeVault.name}</span>
         <ChevronDown size={14} aria-hidden="true" />
       </button>
