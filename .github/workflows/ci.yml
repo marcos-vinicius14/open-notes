@@ -71,13 +71,17 @@ jobs:
       - name: Install Tauri and WebDriver Linux dependencies
         run: |
           sudo apt-get update
+          WEBKIT_DRIVER_PKG="webkitgtk-webdriver"
+          if ! apt-cache show "$WEBKIT_DRIVER_PKG" >/dev/null 2>&1; then
+            WEBKIT_DRIVER_PKG="webkit2gtk-driver"
+          fi
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
             libxdo-dev \
             libssl-dev \
-            webkit2gtk-driver \
+            "$WEBKIT_DRIVER_PKG" \
             xvfb
 
       - uses: dtolnay/rust-toolchain@stable
