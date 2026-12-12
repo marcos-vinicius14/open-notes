@@ -50,6 +50,14 @@ export function App({ client = tauriVaultClient }: AppProps) {
           onCycleTheme={cycleTheme}
           onSelectNote={(path) => void session.selectNote(path)}
           onCreateNote={session.createNote}
+          onCreateFolder={session.createFolder}
+          onRenameEntry={session.renameEntry}
+          onMoveEntry={session.moveEntry}
+          onDeleteEntry={session.deleteEntry}
+          onUpdateAttachmentsFolder={session.updateAttachmentsFolder}
+          onSaveAttachmentBytes={session.saveAttachmentBytes}
+          onAttachFilesWithPicker={session.attachFilesWithPicker}
+          resolveAssetUrl={session.resolveAssetUrl}
           onUpdateNoteContent={session.updateNoteContent}
           onSaveNow={session.saveNow}
           onSelectVault={(path) => void session.openVault(path)}
