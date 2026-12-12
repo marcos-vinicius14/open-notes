@@ -61,3 +61,45 @@ jobs:
 
       - name: Verify Rust workspace
         run: pnpm verify:rust
+
+  e2e:
+    name: Desktop E2E (tauri-driver + WebdriverIO)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri and WebDriver Linux dependencies
+        run: |
+          sudo apt-get update
+          WEBKIT_DRIVER_PKG="webkitgtk-webdriver"
+          if ! apt-cache show "$WEBKIT_DRIVER_PKG" >/dev/null 2>&1; then
+            WEBKIT_DRIVER_PKG="webkit2gtk-driver"
+          fi
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            "$WEBKIT_DRIVER_PKG" \
+            xvfb
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Desktop E2E suite
+        run: pnpm test:e2e

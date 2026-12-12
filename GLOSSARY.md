@@ -12,6 +12,10 @@ _Avoid_: Workspace, Notebook, Library, Project
 A single Markdown document stored as a file inside a **Vault**.
 _Avoid_: Page, File, Doc
 
+**Attachment**:
+A non-Markdown file (such as an image or PDF) stored inside a **Vault** and referenced from a **Note**.
+_Avoid_: Asset, Media, Resource
+
 **Frontmatter**:
 Portable metadata stored at the top of a **Note** for properties such as tags, aliases, and **Plugin** attributes.
 _Avoid_: Header, Metadata block, Properties

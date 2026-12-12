@@ -420,4 +420,284 @@ describe("App UI Seam", () => {
     });
     expect(screen.getByText("Saved")).toBeInTheDocument();
   });
+
+  it("supports Vim-style FileTree shortcuts (j/k/l/h/o/a/A/r) and flushes active Note on rename", async () => {
+    const user = userEvent.setup();
+    const client = new FakeVaultClient({
+      vaults: [
+        {
+          path: "/tmp/Notes",
+          name: "Notes",
+          notes: {
+            "Study/Rust.md": "# Rust",
+            "Welcome.md": "# Welcome",
+          },
+        },
+      ],
+      activePath: "/tmp/Notes",
+    });
+
+    render(<App client={client} />);
+
+    const studyItem = await screen.findByRole("treeitem", { name: "Study" });
+    studyItem.focus();
+
+    // `l` expands folder, `j` moves to child Rust, `o` opens it.
+    await user.keyboard("l");
+    const rustItem = await screen.findByRole("treeitem", { name: "Rust" });
+    await user.keyboard("j");
+    expect(rustItem).toHaveFocus();
+    await user.keyboard("o");
+
+    const editor = await screen.findByRole("textbox", {
+      name: /Note editor: Rust/i,
+    });
+    await user.click(editor);
+    await user.keyboard("{End} updated");
+
+    // Rename active Note via `r` in FileTree; pending edit must flush before rename.
+    rustItem.focus();
+    await user.keyboard("r");
+    const renameInput = await screen.findByRole("textbox", {
+      name: /Rename Rust/i,
+    });
+    await user.clear(renameInput);
+    await user.type(renameInput, "Ownership{Enter}");
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("treeitem", { name: "Ownership" }),
+      ).toBeInTheDocument();
+    });
+    expect(client.getNoteContent("/tmp/Notes", "Study/Ownership.md")).toBe(
+      "# Rust updated",
+    );
+    expect(screen.getByText("Study / Ownership")).toBeInTheDocument();
+
+    // `A` creates a nested folder inside Study, `a` creates a Note inside it.
+    const studyAgain = screen.getByRole("treeitem", { name: "Study" });
+    studyAgain.focus();
+    await user.keyboard("A");
+    const folderInput = await screen.findByRole("textbox", {
+      name: /New Folder name/i,
+    });
+    await user.type(folderInput, "Notes{Enter}");
+
+    const nestedFolder = await screen.findByRole("treeitem", { name: "Notes" });
+    nestedFolder.focus();
+    await user.keyboard("a");
+    const noteInput = await screen.findByRole("textbox", {
+      name: /New Note name/i,
+    });
+    await user.type(noteInput, "Day1{Enter}");
+
+    expect(
+      await screen.findByRole("treeitem", { name: "Day1" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Study / Notes / Day1")).toBeInTheDocument();
+  });
+
+  it("moves a Note via the Move to modal and filters invalid destinations for folders", async () => {
+    const user = userEvent.setup();
+    const client = new FakeVaultClient({
+      vaults: [
+        {
+          path: "/tmp/Notes",
+          name: "Notes",
+          notes: {
+            "Inbox/Task.md": "todo",
+            "Archive/2026/Old.md": "old",
+          },
+        },
+      ],
+      activePath: "/tmp/Notes",
+    });
+
+    render(<App client={client} />);
+
+    // Open Move dialog for folder Archive: must NOT list Archive or Archive/2026.
+    const archiveActions = await screen.findByRole("button", {
+      name: "Actions for Archive",
+    });
+    await user.click(archiveActions);
+    await user.click(screen.getByRole("menuitem", { name: /Move to/i }));
+
+    expect(
+      await screen.findByRole("radio", { name: "Inbox" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("radio", { name: "Archive" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("radio", { name: "Archive/2026" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Open Inbox/Task.md and move it to Vault root via `m`.
+    await user.click(screen.getByRole("treeitem", { name: "Inbox" }));
+    const taskItem = await screen.findByRole("treeitem", { name: "Task" });
+    await user.click(taskItem);
+    expect(
+      await screen.findByRole("textbox", { name: /Note editor: Task/i }),
+    ).toBeInTheDocument();
+
+    taskItem.focus();
+    await user.keyboard("m");
+    await user.click(
+      await screen.findByRole("radio", { name: "Vault root (/)" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Move here" }));
+
+    await waitFor(() => {
+      expect(client.getNoteContent("/tmp/Notes", "Task.md")).toBe("todo");
+    });
+    expect(screen.queryByText("Inbox / Task")).not.toBeInTheDocument();
+    expect(screen.getByRole("treeitem", { name: "Task" })).toHaveAttribute(
+      "aria-level",
+      "1",
+    );
+  });
+
+  it("confirms deletion, cancels autosave on active Note, and handles TrashUnavailable explicitly", async () => {
+    const user = userEvent.setup();
+    const client = new FakeVaultClient({
+      vaults: [
+        {
+          path: "/tmp/Notes",
+          name: "Notes",
+          notes: {
+            "Folder/One.md": "original",
+          },
+        },
+      ],
+      activePath: "/tmp/Notes",
+    });
+    client.trashUnavailable = true;
+
+    render(<App client={client} />);
+
+    await user.click(await screen.findByRole("treeitem", { name: "Folder" }));
+    const oneItem = await screen.findByRole("treeitem", { name: "One" });
+    await user.click(oneItem);
+
+    // Trigger Delete on non-empty Folder via `d`.
+    const folderItem = screen.getByRole("treeitem", { name: "Folder" });
+    folderItem.focus();
+    await user.keyboard("d");
+
+    expect(
+      await screen.findByText(/all of its contents \(1 item\)/i),
+    ).toBeInTheDocument();
+
+    // First attempt hits TRASH_UNAVAILABLE and does NOT delete permanently.
+    await user.click(screen.getByRole("button", { name: "Move to Trash" }));
+    expect(
+      await screen.findByText(/Operating system Trash is unavailable/i),
+    ).toBeInTheDocument();
+    expect(client.getNoteContent("/tmp/Notes", "Folder/One.md")).toBe(
+      "original",
+    );
+
+    // Explicit permanent deletion removes the folder and closes the active Note.
+    await user.click(
+      screen.getByRole("button", { name: "Delete permanently" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("treeitem", { name: "Folder" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("textbox", { name: /Note editor/i }),
+    ).not.toBeInTheDocument();
+    expect(client.deleteCalls).toEqual([
+      { relativePath: "Folder", permanent: false },
+      { relativePath: "Folder", permanent: true },
+    ]);
+  });
+
+  it("opens Keyboard Shortcuts help via ? and sidebar button, and updates attachmentsFolder in Vault Settings", async () => {
+    const user = userEvent.setup();
+    const client = new FakeVaultClient({
+      vaults: [
+        {
+          path: "/tmp/Notes",
+          name: "Notes",
+          notes: { "Welcome.md": "# Hi" },
+          folders: ["media", "attachments"],
+        },
+      ],
+      activePath: "/tmp/Notes",
+    });
+
+    render(<App client={client} />);
+
+    // Default `attachments` folder is hidden, while `media` is visible.
+    expect(
+      await screen.findByRole("treeitem", { name: "media" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("treeitem", { name: "attachments" }),
+    ).not.toBeInTheDocument();
+
+    // Press `?` outside inputs/editor to open Keyboard Shortcuts modal.
+    await user.keyboard("?");
+    expect(
+      await screen.findByRole("heading", { name: "Keyboard Shortcuts" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Move focus down")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close dialog" }));
+
+    // Open Vault Settings, change attachmentsFolder to `media`, and verify tree hides `media`.
+    await user.click(screen.getByRole("button", { name: "Vault Settings" }));
+    const input = await screen.findByLabelText("Attachments folder");
+    await user.clear(input);
+    await user.type(input, "media");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("treeitem", { name: "media" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("treeitem", { name: "attachments" }),
+    ).toBeInTheDocument();
+  });
+
+  it("attaches a file via the EditorHeader Attach file button and inserts a Markdown link", async () => {
+    const user = userEvent.setup();
+    const client = new FakeVaultClient({
+      vaults: [
+        {
+          path: "/tmp/Notes",
+          name: "Notes",
+          notes: { "Study/Guide.md": "See: " },
+        },
+      ],
+      activePath: "/tmp/Notes",
+    });
+    client.queueFilePick(["/home/user/Reference Sheet.pdf"]);
+
+    render(<App client={client} />);
+
+    await user.click(await screen.findByRole("treeitem", { name: "Study" }));
+    await user.click(await screen.findByRole("treeitem", { name: "Guide" }));
+    await screen.findByRole("textbox", { name: /Note editor: Guide/i });
+
+    await user.click(screen.getByRole("button", { name: "Attach file" }));
+
+    await waitFor(() => {
+      expect(client.getAttachments("/tmp/Notes")).toEqual([
+        "attachments/Reference Sheet.pdf",
+      ]);
+    });
+
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(client.getNoteContent("/tmp/Notes", "Study/Guide.md")).toContain(
+        "[Reference Sheet.pdf](../attachments/Reference%20Sheet.pdf)",
+      );
+    });
+  });
 });

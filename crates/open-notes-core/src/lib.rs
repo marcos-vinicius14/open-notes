@@ -1,7 +1,9 @@
 //! Open Notes core library. Must stay free of any Tauri/UI dependency.
 
+pub mod attachment;
 pub mod error;
 pub mod recent;
+pub mod trash;
 pub mod vault;
 
 /// Version of the core library.

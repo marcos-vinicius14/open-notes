@@ -29,3 +29,14 @@ textarea {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
+
+/* Native modal dialog scroll containment (Modern Web Guidance). */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(24, 18, 14, 0.45);
+}

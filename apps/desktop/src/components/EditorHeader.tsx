@@ -1,5 +1,5 @@
 import * as stylex from "@stylexjs/stylex";
-import { PanelLeft } from "lucide-react";
+import { PanelLeft, Paperclip } from "lucide-react";
 import type { EditorMode } from "../editor/MarkdownEditor";
 import type { NoteDocument } from "../ipc";
 import type { SaveStatus } from "../state/useVaultSession";
@@ -12,6 +12,7 @@ interface EditorHeaderProps {
   saveStatus: SaveStatus;
   editorMode: EditorMode;
   onChangeMode: (mode: EditorMode) => void;
+  onAttachFile?: () => void;
 }
 
 const styles = stylex.create({
@@ -148,6 +149,7 @@ export function EditorHeader({
   saveStatus,
   editorMode,
   onChangeMode,
+  onAttachFile,
 }: EditorHeaderProps) {
   return (
     <header {...stylex.props(styles.header)}>
@@ -175,6 +177,17 @@ export function EditorHeader({
 
       {activeNote && (
         <div {...stylex.props(styles.right)}>
+          {onAttachFile && (
+            <button
+              type="button"
+              onClick={onAttachFile}
+              aria-label="Attach file"
+              title="Attach file"
+              {...stylex.props(styles.iconButton)}
+            >
+              <Paperclip size={15} aria-hidden="true" />
+            </button>
+          )}
           <span
             aria-live="polite"
             {...stylex.props(

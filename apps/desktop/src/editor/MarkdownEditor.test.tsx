@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { NoteDocument } from "../ipc";
@@ -68,5 +68,81 @@ describe("MarkdownEditor", () => {
     ]?.[0] as string;
     expect(latestContent).toContain("\r\n");
     expect(latestContent.replace(/\r\n/g, "")).not.toContain("\n");
+  });
+
+  it("renders local Markdown images inline in Live Preview and shows raw Markdown in Source mode", () => {
+    const note = makeNote(
+      "Header line\n\n![Architecture](../attachments/arch%201.png)\n",
+      "Study/Guide.md",
+      "Guide",
+    );
+    const resolveVaultAssetUrl = vi.fn(
+      (relPath: string) => `asset://vault/${relPath}`,
+    );
+
+    const { rerender } = render(
+      <MarkdownEditor
+        note={note}
+        mode="livePreview"
+        onChange={vi.fn()}
+        resolveVaultAssetUrl={resolveVaultAssetUrl}
+      />,
+    );
+
+    const img = screen.getByRole("img", { name: "Architecture" });
+    expect(img).toHaveAttribute("src", "asset://vault/attachments/arch 1.png");
+
+    rerender(
+      <MarkdownEditor
+        note={note}
+        mode="source"
+        onChange={vi.fn()}
+        resolveVaultAssetUrl={resolveVaultAssetUrl}
+      />,
+    );
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  });
+
+  it("saves pasted clipboard images and inserts the returned Markdown embed", async () => {
+    const onChange = vi.fn();
+    const onAttachBytes = vi.fn().mockResolvedValue({
+      relativePath: "attachments/pasted-image-20261206-120000.png",
+      fileName: "pasted-image-20261206-120000.png",
+      isImage: true,
+      markdown:
+        "![pasted-image-20261206-120000](attachments/pasted-image-20261206-120000.png)",
+    });
+
+    render(
+      <MarkdownEditor
+        note={makeNote("Intro ")}
+        mode="source"
+        onChange={onChange}
+        onAttachBytes={onAttachBytes}
+      />,
+    );
+
+    const textbox = screen.getByRole("textbox");
+    const pngFile = new File([new Uint8Array([137, 80, 78, 71])], "image.png", {
+      type: "image/png",
+    });
+
+    fireEvent.paste(textbox, {
+      clipboardData: {
+        files: [pngFile],
+        items: [],
+      },
+    });
+
+    await waitFor(() => {
+      expect(onAttachBytes).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(onChange).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "![pasted-image-20261206-120000](attachments/pasted-image-20261206-120000.png)",
+        ),
+      );
+    });
   });
 });
