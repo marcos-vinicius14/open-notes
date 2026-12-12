@@ -18,11 +18,32 @@ pub enum CoreError {
     #[error("invalid note name: {0}")]
     InvalidNoteName(String),
 
+    #[error("invalid folder name: {0}")]
+    InvalidFolderName(String),
+
     #[error("note not found: {0}")]
     NoteNotFound(String),
 
+    #[error("folder not found: {0}")]
+    FolderNotFound(String),
+
     #[error("note already exists: {0}")]
     NoteAlreadyExists(String),
+
+    #[error("entry already exists: {0}")]
+    EntryAlreadyExists(String),
+
+    #[error("invalid move destination: {0}")]
+    InvalidMoveDestination(String),
+
+    #[error("operating system trash is unavailable: {0}")]
+    TrashUnavailable(String),
+
+    #[error("invalid configuration value for {field}: {reason}")]
+    InvalidConfigValue { field: String, reason: String },
+
+    #[error("attachment source file not found: {0}")]
+    AttachmentSourceNotFound(PathBuf),
 
     #[error("file is not valid UTF-8: {0}")]
     InvalidUtf8(String),
@@ -42,8 +63,15 @@ impl CoreError {
             Self::NotADirectory(_) => "NOT_A_DIRECTORY",
             Self::InvalidPath(_) => "INVALID_PATH",
             Self::InvalidNoteName(_) => "INVALID_NOTE_NAME",
+            Self::InvalidFolderName(_) => "INVALID_FOLDER_NAME",
             Self::NoteNotFound(_) => "NOTE_NOT_FOUND",
+            Self::FolderNotFound(_) => "FOLDER_NOT_FOUND",
             Self::NoteAlreadyExists(_) => "NOTE_ALREADY_EXISTS",
+            Self::EntryAlreadyExists(_) => "ENTRY_ALREADY_EXISTS",
+            Self::InvalidMoveDestination(_) => "INVALID_MOVE_DESTINATION",
+            Self::TrashUnavailable(_) => "TRASH_UNAVAILABLE",
+            Self::InvalidConfigValue { .. } => "INVALID_CONFIG_VALUE",
+            Self::AttachmentSourceNotFound(_) => "ATTACHMENT_SOURCE_NOT_FOUND",
             Self::InvalidUtf8(_) => "INVALID_UTF8",
             Self::ConfigCorrupted { .. } => "CONFIG_CORRUPTED",
             Self::Io(_) => "IO_ERROR",
