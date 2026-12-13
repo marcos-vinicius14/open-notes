@@ -7,7 +7,12 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
+use crate::attachment::{
+    save_attachment_bytes, save_attachment_from_path, validate_attachments_folder, SavedAttachment,
+    DEFAULT_ATTACHMENTS_FOLDER,
+};
 use crate::error::CoreError;
+use crate::trash::{OsTrashProvider, TrashProvider};
 
 const OPEN_NOTES_DIR: &str = ".open-notes";
 const LOCAL_DIR: &str = "local";
@@ -19,12 +24,18 @@ fn default_schema_version() -> u32 {
     1
 }
 
+fn default_attachments_folder() -> String {
+    DEFAULT_ATTACHMENTS_FOLDER.to_string()
+}
+
 /// Portable Vault configuration stored in `.open-notes/config.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultConfig {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
+    #[serde(default = "default_attachments_folder")]
+    pub attachments_folder: String,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -33,9 +44,27 @@ impl Default for VaultConfig {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            attachments_folder: default_attachments_folder(),
             extra: BTreeMap::new(),
         }
     }
+}
+
+/// Kind of entry in a Vault's file tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EntryKind {
+    Folder,
+    Note,
+}
+
+/// Canonical location of a created, renamed, or moved Vault entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryLocation {
+    pub kind: EntryKind,
+    pub relative_path: String,
+    pub name: String,
 }
 
 /// Public metadata describing an open Vault.
@@ -133,19 +162,58 @@ impl Vault {
         }
     }
 
-    /// Lists non-hidden folders and Markdown Notes recursively.
+    /// Reads portable Vault configuration from `.open-notes/config.json`.
+    pub fn config(&self) -> Result<VaultConfig, CoreError> {
+        let config_path = self.root.join(OPEN_NOTES_DIR).join(CONFIG_FILE);
+        let raw = fs::read_to_string(&config_path).map_err(|err| CoreError::ConfigCorrupted {
+            path: config_path.clone(),
+            reason: err.to_string(),
+        })?;
+        serde_json::from_str(&raw).map_err(|err| CoreError::ConfigCorrupted {
+            path: config_path,
+            reason: err.to_string(),
+        })
+    }
+
+    /// Validates and persists the `attachmentsFolder` setting in `.open-notes/config.json`.
+    pub fn update_attachments_folder(&self, raw_folder: &str) -> Result<VaultConfig, CoreError> {
+        let normalized = validate_attachments_folder(raw_folder)?;
+        let mut config = self.config()?;
+        config.attachments_folder = normalized;
+        let config_path = self.root.join(OPEN_NOTES_DIR).join(CONFIG_FILE);
+        let mut serialized =
+            serde_json::to_string_pretty(&config).map_err(|err| CoreError::ConfigCorrupted {
+                path: config_path.clone(),
+                reason: err.to_string(),
+            })?;
+        serialized.push('\n');
+        atomic_write(&config_path, serialized.as_bytes())?;
+        Ok(config)
+    }
+
+    /// Lists non-hidden folders and Markdown Notes recursively, excluding the configured attachments folder.
     /// Folders sort before Notes; within each group entries sort alphabetically
     /// case-insensitively with deterministic tie-breaking by exact name.
     pub fn list_tree(&self) -> Result<Vec<TreeEntry>, CoreError> {
+        let excluded_folder = self
+            .config()
+            .ok()
+            .and_then(|cfg| validate_attachments_folder(&cfg.attachments_folder).ok());
         let mut visited_dirs = HashSet::new();
         visited_dirs.insert(self.root.clone());
-        self.walk_dir(&self.root, "", &mut visited_dirs)
+        self.walk_dir(
+            &self.root,
+            "",
+            excluded_folder.as_deref(),
+            &mut visited_dirs,
+        )
     }
 
     fn walk_dir(
         &self,
         dir: &Path,
         rel_prefix: &str,
+        excluded_folder: Option<&str>,
         visited_dirs: &mut HashSet<PathBuf>,
     ) -> Result<Vec<TreeEntry>, CoreError> {
         let mut entries = Vec::new();
@@ -178,11 +246,15 @@ impl Vault {
             };
 
             if canonical.is_dir() {
+                if excluded_folder == Some(relative_path.as_str()) {
+                    continue;
+                }
                 if !visited_dirs.insert(canonical.clone()) {
                     // Prevent symlink cycles inside the Vault.
                     continue;
                 }
-                let children = self.walk_dir(&path, &relative_path, visited_dirs)?;
+                let children =
+                    self.walk_dir(&path, &relative_path, excluded_folder, visited_dirs)?;
                 visited_dirs.remove(&canonical);
                 entries.push(TreeEntry::Folder {
                     name: file_name.to_string(),
@@ -264,44 +336,320 @@ impl Vault {
 
     /// Validates `raw_name`, appends `.md` if missing, and atomically creates an empty Note at the Vault root.
     pub fn create_note(&self, raw_name: &str) -> Result<NoteDocument, CoreError> {
-        let trimmed = raw_name.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with('.')
-            || trimmed.chars().any(is_illegal_note_name_char)
-        {
-            return Err(CoreError::InvalidNoteName(raw_name.to_string()));
-        }
+        self.create_note_in(None, raw_name)
+    }
 
-        let (file_name, stem) = if let Some(stem) = strip_markdown_extension(trimmed) {
-            (trimmed.to_string(), stem.to_string())
-        } else {
-            (format!("{trimmed}.md"), trimmed.to_string())
-        };
+    /// Validates `raw_name`, appends `.md` if missing, and atomically creates an empty Note
+    /// inside `parent_relative_path` (or the Vault root when `None`).
+    pub fn create_note_in(
+        &self,
+        parent_relative_path: Option<&str>,
+        raw_name: &str,
+    ) -> Result<NoteDocument, CoreError> {
+        let (file_name, stem) = validate_note_segment(raw_name)?;
+        let (parent_dir, parent_rel) = self.resolve_existing_folder(parent_relative_path)?;
 
-        if stem.trim().is_empty() {
-            return Err(CoreError::InvalidNoteName(raw_name.to_string()));
-        }
-
-        let target = self.root.join(&file_name);
+        let target = parent_dir.join(&file_name);
+        let relative_path = join_relative_path(parent_rel.as_deref(), &file_name);
         if fs::symlink_metadata(&target).is_ok() {
-            return Err(CoreError::NoteAlreadyExists(file_name));
+            return Err(CoreError::NoteAlreadyExists(relative_path));
         }
 
-        let temp = NamedTempFile::new_in(&self.root)?;
+        let temp = NamedTempFile::new_in(&parent_dir)?;
         temp.as_file().sync_all()?;
         temp.persist_noclobber(&target).map_err(|err| {
             if err.error.kind() == std::io::ErrorKind::AlreadyExists {
-                CoreError::NoteAlreadyExists(file_name.clone())
+                CoreError::NoteAlreadyExists(relative_path.clone())
             } else {
                 CoreError::Io(err.error)
             }
         })?;
 
         Ok(NoteDocument {
-            relative_path: file_name,
+            relative_path,
             name: stem,
             content: String::new(),
         })
+    }
+
+    /// Creates a new folder inside `parent_relative_path` (or the Vault root when `None`).
+    pub fn create_folder(
+        &self,
+        parent_relative_path: Option<&str>,
+        raw_name: &str,
+    ) -> Result<EntryLocation, CoreError> {
+        let folder_name = validate_folder_segment(raw_name)?;
+        let (parent_dir, parent_rel) = self.resolve_existing_folder(parent_relative_path)?;
+
+        let target = parent_dir.join(&folder_name);
+        let relative_path = join_relative_path(parent_rel.as_deref(), &folder_name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(CoreError::EntryAlreadyExists(relative_path));
+        }
+
+        fs::create_dir(&target).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                CoreError::EntryAlreadyExists(relative_path.clone())
+            } else {
+                CoreError::Io(err)
+            }
+        })?;
+
+        Ok(EntryLocation {
+            kind: EntryKind::Folder,
+            relative_path,
+            name: folder_name,
+        })
+    }
+
+    /// Renames a Note or folder in place, auto-appending `.md` for Notes and rejecting collisions.
+    pub fn rename_entry(
+        &self,
+        relative_path: &str,
+        new_name: &str,
+    ) -> Result<EntryLocation, CoreError> {
+        let (source, kind) = self.resolve_existing_entry(relative_path)?;
+        let parent_dir = source
+            .parent()
+            .ok_or_else(|| CoreError::InvalidPath(relative_path.to_string()))?;
+        let parent_rel = parent_relative(relative_path);
+
+        let (new_segment, display_name) = match kind {
+            EntryKind::Note => validate_note_segment(new_name)?,
+            EntryKind::Folder => {
+                let name = validate_folder_segment(new_name)?;
+                (name.clone(), name)
+            }
+        };
+
+        let new_relative_path = join_relative_path(parent_rel, &new_segment);
+        if new_relative_path == relative_path {
+            return Ok(EntryLocation {
+                kind,
+                relative_path: new_relative_path,
+                name: display_name,
+            });
+        }
+
+        let target = parent_dir.join(&new_segment);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(CoreError::EntryAlreadyExists(new_relative_path));
+        }
+
+        fs::rename(&source, &target)?;
+
+        Ok(EntryLocation {
+            kind,
+            relative_path: new_relative_path,
+            name: display_name,
+        })
+    }
+
+    /// Moves a Note or folder into `destination_folder` (or the Vault root when `None`).
+    pub fn move_entry(
+        &self,
+        relative_path: &str,
+        destination_folder: Option<&str>,
+    ) -> Result<EntryLocation, CoreError> {
+        let (source, kind) = self.resolve_existing_entry(relative_path)?;
+        let (dest_dir, dest_rel) = self.resolve_existing_folder(destination_folder)?;
+
+        if kind == EntryKind::Folder {
+            if let Some(dest) = dest_rel.as_deref() {
+                if dest == relative_path || dest.starts_with(&format!("{relative_path}/")) {
+                    return Err(CoreError::InvalidMoveDestination(format!(
+                        "cannot move folder '{relative_path}' into '{dest}'"
+                    )));
+                }
+            }
+        }
+
+        let file_name = relative_path
+            .rsplit('/')
+            .next()
+            .ok_or_else(|| CoreError::InvalidPath(relative_path.to_string()))?;
+        let new_relative_path = join_relative_path(dest_rel.as_deref(), file_name);
+        let display_name = match kind {
+            EntryKind::Note => strip_markdown_extension(file_name)
+                .unwrap_or(file_name)
+                .to_string(),
+            EntryKind::Folder => file_name.to_string(),
+        };
+
+        if new_relative_path == relative_path {
+            return Ok(EntryLocation {
+                kind,
+                relative_path: new_relative_path,
+                name: display_name,
+            });
+        }
+
+        let target = dest_dir.join(file_name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(CoreError::EntryAlreadyExists(new_relative_path));
+        }
+
+        fs::rename(&source, &target)?;
+
+        Ok(EntryLocation {
+            kind,
+            relative_path: new_relative_path,
+            name: display_name,
+        })
+    }
+
+    /// Deletes a Note or folder, moving it to the OS Trash by default unless `permanent` is true.
+    pub fn delete_entry(&self, relative_path: &str, permanent: bool) -> Result<(), CoreError> {
+        self.delete_entry_with_trash(relative_path, permanent, &OsTrashProvider)
+    }
+
+    /// Deletes a Note or folder using the provided `TrashProvider` (or permanently if `permanent` is true).
+    pub fn delete_entry_with_trash(
+        &self,
+        relative_path: &str,
+        permanent: bool,
+        trash: &dyn TrashProvider,
+    ) -> Result<(), CoreError> {
+        let (target, kind) = self.resolve_existing_entry(relative_path)?;
+        if permanent {
+            match kind {
+                EntryKind::Note => fs::remove_file(&target)?,
+                EntryKind::Folder => fs::remove_dir_all(&target)?,
+            }
+            Ok(())
+        } else {
+            trash.trash_path(&target)
+        }
+    }
+
+    /// Saves Attachment bytes into the Vault's configured attachments folder and returns a Markdown snippet.
+    pub fn save_attachment_bytes(
+        &self,
+        note_relative_path: &str,
+        bytes: &[u8],
+        suggested_name: Option<&str>,
+        mime_type: Option<&str>,
+    ) -> Result<SavedAttachment, CoreError> {
+        let config = self.config()?;
+        save_attachment_bytes(
+            &self.root,
+            &config.attachments_folder,
+            note_relative_path,
+            bytes,
+            suggested_name,
+            mime_type,
+        )
+    }
+
+    /// Copies an external file into the Vault's configured attachments folder and returns a Markdown snippet.
+    pub fn save_attachment_from_path(
+        &self,
+        note_relative_path: &str,
+        source_path: &Path,
+    ) -> Result<SavedAttachment, CoreError> {
+        let config = self.config()?;
+        save_attachment_from_path(
+            &self.root,
+            &config.attachments_folder,
+            note_relative_path,
+            source_path,
+        )
+    }
+
+    fn resolve_existing_folder(
+        &self,
+        relative_path: Option<&str>,
+    ) -> Result<(PathBuf, Option<String>), CoreError> {
+        let Some(raw) = relative_path.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok((self.root.clone(), None));
+        };
+
+        let target = self.resolve_non_hidden_relative_path(raw)?;
+        match fs::symlink_metadata(&target) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CoreError::FolderNotFound(raw.to_string()));
+            }
+            Err(err) => return Err(CoreError::Io(err)),
+        }
+
+        let canonical =
+            fs::canonicalize(&target).map_err(|_| CoreError::InvalidPath(raw.to_string()))?;
+        if !canonical.starts_with(&self.root) {
+            return Err(CoreError::InvalidPath(raw.to_string()));
+        }
+        if !canonical.is_dir() {
+            return Err(CoreError::FolderNotFound(raw.to_string()));
+        }
+
+        Ok((canonical, Some(raw.to_string())))
+    }
+
+    fn resolve_existing_entry(
+        &self,
+        relative_path: &str,
+    ) -> Result<(PathBuf, EntryKind), CoreError> {
+        let target = self.resolve_non_hidden_relative_path(relative_path)?;
+        let meta = match fs::symlink_metadata(&target) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if strip_markdown_extension(relative_path).is_some() {
+                    return Err(CoreError::NoteNotFound(relative_path.to_string()));
+                }
+                return Err(CoreError::FolderNotFound(relative_path.to_string()));
+            }
+            Err(err) => return Err(CoreError::Io(err)),
+        };
+
+        if meta.file_type().is_symlink() {
+            return Err(CoreError::InvalidPath(relative_path.to_string()));
+        }
+
+        let canonical = fs::canonicalize(&target)
+            .map_err(|_| CoreError::InvalidPath(relative_path.to_string()))?;
+        if !canonical.starts_with(&self.root) || canonical == self.root {
+            return Err(CoreError::InvalidPath(relative_path.to_string()));
+        }
+
+        if canonical.is_dir() {
+            Ok((canonical, EntryKind::Folder))
+        } else if canonical.is_file() {
+            let last_seg = relative_path.rsplit('/').next().unwrap_or("");
+            if strip_markdown_extension(last_seg).is_none() {
+                return Err(CoreError::InvalidPath(relative_path.to_string()));
+            }
+            Ok((canonical, EntryKind::Note))
+        } else {
+            Err(CoreError::InvalidPath(relative_path.to_string()))
+        }
+    }
+
+    fn resolve_non_hidden_relative_path(&self, relative_path: &str) -> Result<PathBuf, CoreError> {
+        if relative_path.is_empty()
+            || relative_path.contains('\\')
+            || relative_path.starts_with('/')
+            || relative_path.ends_with('/')
+        {
+            return Err(CoreError::InvalidPath(relative_path.to_string()));
+        }
+
+        let mut target = self.root.clone();
+        for segment in relative_path.split('/') {
+            if segment.is_empty() || segment == "." || segment == ".." || segment.starts_with('.') {
+                return Err(CoreError::InvalidPath(relative_path.to_string()));
+            }
+            target.push(segment);
+        }
+
+        let rel_path = Path::new(relative_path);
+        if rel_path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return Err(CoreError::InvalidPath(relative_path.to_string()));
+        }
+
+        Ok(target)
     }
 
     fn resolve_note_path(&self, relative_path: &str) -> Result<(PathBuf, String), CoreError> {
@@ -337,6 +685,52 @@ impl Vault {
 
         Ok((target, stem))
     }
+}
+
+fn validate_note_segment(raw_name: &str) -> Result<(String, String), CoreError> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('.')
+        || trimmed.chars().any(is_illegal_note_name_char)
+    {
+        return Err(CoreError::InvalidNoteName(raw_name.to_string()));
+    }
+
+    let (file_name, stem) = if let Some(stem) = strip_markdown_extension(trimmed) {
+        (trimmed.to_string(), stem.to_string())
+    } else {
+        (format!("{trimmed}.md"), trimmed.to_string())
+    };
+
+    if stem.trim().is_empty() {
+        return Err(CoreError::InvalidNoteName(raw_name.to_string()));
+    }
+
+    Ok((file_name, stem))
+}
+
+fn validate_folder_segment(raw_name: &str) -> Result<String, CoreError> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.starts_with('.')
+        || trimmed.chars().any(is_illegal_note_name_char)
+    {
+        return Err(CoreError::InvalidFolderName(raw_name.to_string()));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn join_relative_path(parent: Option<&str>, name: &str) -> String {
+    match parent {
+        Some(p) if !p.is_empty() => format!("{p}/{name}"),
+        _ => name.to_string(),
+    }
+}
+
+fn parent_relative(relative_path: &str) -> Option<&str> {
+    relative_path.rsplit_once('/').map(|(parent, _)| parent)
 }
 
 fn is_illegal_note_name_char(ch: char) -> bool {

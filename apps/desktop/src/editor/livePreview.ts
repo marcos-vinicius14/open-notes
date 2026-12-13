@@ -15,6 +15,37 @@ interface PendingDecoration {
   decoration: Decoration;
 }
 
+export type ResolveImageUrl = (rawSrc: string) => string | null;
+
+class InlineImageWidget extends WidgetType {
+  constructor(
+    private readonly src: string,
+    private readonly alt: string,
+  ) {
+    super();
+  }
+
+  eq(other: InlineImageWidget): boolean {
+    return other.src === this.src && other.alt === this.alt;
+  }
+
+  toDOM(): HTMLElement {
+    const wrapper = document.createElement("span");
+    wrapper.className = "cm-lp-image-wrapper";
+    const img = document.createElement("img");
+    img.src = this.src;
+    img.alt = this.alt;
+    img.loading = "lazy";
+    img.className = "cm-lp-image";
+    wrapper.appendChild(img);
+    return wrapper;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
 class TaskCheckboxWidget extends WidgetType {
   constructor(
     private readonly checked: boolean,
@@ -89,7 +120,10 @@ const HEADING_CLASSES: Record<string, string> = {
   ATXHeading6: "cm-lp-h6",
 };
 
-function buildLivePreviewDecorations(view: EditorView): DecorationSet {
+function buildLivePreviewDecorations(
+  view: EditorView,
+  resolveImageUrl?: ResolveImageUrl,
+): DecorationSet {
   const { state } = view;
   const doc = state.doc;
   const pending: PendingDecoration[] = [];
@@ -273,6 +307,33 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
           return false;
         }
 
+        if (name === "Image") {
+          if (
+            resolveImageUrl &&
+            !selectionIntersectsLineRange(state, node.from, node.to)
+          ) {
+            const urlNode = node.node.getChild("URL");
+            if (urlNode) {
+              const rawUrl = doc.sliceString(urlNode.from, urlNode.to).trim();
+              const resolved = resolveImageUrl(rawUrl);
+              if (resolved) {
+                const rawText = doc.sliceString(node.from, node.to);
+                const altMatch = rawText.match(/^!\[([^\]]*)\]/);
+                const alt = altMatch ? altMatch[1] : "";
+                pending.push({
+                  from: node.from,
+                  to: node.to,
+                  decoration: Decoration.replace({
+                    widget: new InlineImageWidget(resolved, alt),
+                  }),
+                });
+                return false;
+              }
+            }
+          }
+          return false;
+        }
+
         if (name === "Link") {
           pending.push({
             from: node.from,
@@ -327,26 +388,33 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
   return builder.finish();
 }
 
-export const livePreviewPlugin = ViewPlugin.fromClass(
-  class {
-    decorations: DecorationSet;
+export function createLivePreviewPlugin(resolveImageUrl?: ResolveImageUrl) {
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
 
-    constructor(view: EditorView) {
-      this.decorations = buildLivePreviewDecorations(view);
-    }
-
-    update(update: ViewUpdate) {
-      if (
-        update.docChanged ||
-        update.selectionSet ||
-        update.viewportChanged ||
-        syntaxTree(update.startState) !== syntaxTree(update.state)
-      ) {
-        this.decorations = buildLivePreviewDecorations(update.view);
+      constructor(view: EditorView) {
+        this.decorations = buildLivePreviewDecorations(view, resolveImageUrl);
       }
-    }
-  },
-  {
-    decorations: (plugin) => plugin.decorations,
-  },
-);
+
+      update(update: ViewUpdate) {
+        if (
+          update.docChanged ||
+          update.selectionSet ||
+          update.viewportChanged ||
+          syntaxTree(update.startState) !== syntaxTree(update.state)
+        ) {
+          this.decorations = buildLivePreviewDecorations(
+            update.view,
+            resolveImageUrl,
+          );
+        }
+      }
+    },
+    {
+      decorations: (plugin) => plugin.decorations,
+    },
+  );
+}
+
+export const livePreviewPlugin = createLivePreviewPlugin();

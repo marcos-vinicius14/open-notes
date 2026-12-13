@@ -15,7 +15,7 @@ export default tseslint.config(
     ],
   },
   {
-    files: ["apps/desktop/**/*.{ts,tsx}"],
+    files: ["apps/desktop/src/**/*.{ts,tsx}"],
     extends: [
       js.configs.recommended,
       ...tseslint.configs.recommended,
@@ -25,6 +25,21 @@ export default tseslint.config(
     languageOptions: {
       ecmaVersion: 2020,
       globals: globals.browser,
+    },
+  },
+  {
+    files: ["apps/desktop/e2e/**/*.{ts,mjs}"],
+    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: {
+        ...globals.node,
+        ...globals.mocha,
+        ...globals.browser,
+        browser: "readonly",
+        $: "readonly",
+        $$: "readonly",
+      },
     },
   },
   eslintConfigPrettier,

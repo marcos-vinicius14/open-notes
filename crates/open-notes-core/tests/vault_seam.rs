@@ -1,9 +1,11 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use open_notes_core::error::{CoreError, ErrorPayload};
 use open_notes_core::recent::RecentVaultsStore;
-use open_notes_core::vault::{TreeEntry, Vault};
+use open_notes_core::trash::TrashProvider;
+use open_notes_core::vault::{EntryKind, TreeEntry, Vault};
 use tempfile::TempDir;
 
 #[test]
@@ -423,4 +425,332 @@ fn recent_vaults_store_caps_entries_at_twenty() {
     assert_eq!(list.len(), 20);
     assert_eq!(list[0].name, "vault-24");
     assert_eq!(list[19].name, "vault-05");
+}
+
+struct FakeTrashProvider {
+    trashed: Arc<Mutex<Vec<PathBuf>>>,
+    fail_with: Option<String>,
+}
+
+impl FakeTrashProvider {
+    fn succeeding() -> (Self, Arc<Mutex<Vec<PathBuf>>>) {
+        let trashed = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                trashed: Arc::clone(&trashed),
+                fail_with: None,
+            },
+            trashed,
+        )
+    }
+
+    fn failing(reason: &str) -> Self {
+        Self {
+            trashed: Arc::new(Mutex::new(Vec::new())),
+            fail_with: Some(reason.to_string()),
+        }
+    }
+}
+
+impl TrashProvider for FakeTrashProvider {
+    fn trash_path(&self, path: &Path) -> Result<(), CoreError> {
+        if let Some(reason) = &self.fail_with {
+            return Err(CoreError::TrashUnavailable(reason.clone()));
+        }
+        self.trashed.lock().unwrap().push(path.to_path_buf());
+        if path.is_dir() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn create_folder_and_nested_note_validates_names_and_rejects_collisions() {
+    let dir = TempDir::new().unwrap();
+    let vault = Vault::create(dir.path()).unwrap();
+
+    let projects = vault.create_folder(None, "  Projects  ").unwrap();
+    assert_eq!(projects.kind, EntryKind::Folder);
+    assert_eq!(projects.name, "Projects");
+    assert_eq!(projects.relative_path, "Projects");
+    assert!(dir.path().join("Projects").is_dir());
+
+    let rust = vault.create_folder(Some("Projects"), "Rust").unwrap();
+    assert_eq!(rust.relative_path, "Projects/Rust");
+    assert!(dir.path().join("Projects/Rust").is_dir());
+
+    let note = vault
+        .create_note_in(Some("Projects/Rust"), "Ownership")
+        .unwrap();
+    assert_eq!(note.name, "Ownership");
+    assert_eq!(note.relative_path, "Projects/Rust/Ownership.md");
+    assert!(dir.path().join("Projects/Rust/Ownership.md").is_file());
+
+    let dup_folder = vault.create_folder(None, "Projects").unwrap_err();
+    assert!(matches!(dup_folder, CoreError::EntryAlreadyExists(_)));
+    assert_eq!(ErrorPayload::from(&dup_folder).code, "ENTRY_ALREADY_EXISTS");
+
+    for bad_name in ["", "   ", ".hidden", "a/b", "a\\b", "bad:name", "bad*name"] {
+        let err = vault.create_folder(None, bad_name).unwrap_err();
+        assert!(
+            matches!(err, CoreError::InvalidFolderName(_)),
+            "expected InvalidFolderName for {bad_name:?}, got {err:?}"
+        );
+    }
+
+    let missing_parent = vault.create_note_in(Some("Missing"), "Note").unwrap_err();
+    assert!(matches!(missing_parent, CoreError::FolderNotFound(_)));
+}
+
+#[test]
+fn rename_note_and_folder_updates_disk_and_rejects_collisions() {
+    let dir = TempDir::new().unwrap();
+    let vault = Vault::create(dir.path()).unwrap();
+
+    vault.create_folder(None, "Study").unwrap();
+    vault.create_note_in(Some("Study"), "Draft").unwrap();
+    vault.write_note("Study/Draft.md", "# Draft\n").unwrap();
+    vault.create_note_in(Some("Study"), "Existing").unwrap();
+
+    let renamed_note = vault.rename_entry("Study/Draft.md", "Final").unwrap();
+    assert_eq!(renamed_note.kind, EntryKind::Note);
+    assert_eq!(renamed_note.name, "Final");
+    assert_eq!(renamed_note.relative_path, "Study/Final.md");
+    assert!(!dir.path().join("Study/Draft.md").exists());
+    assert_eq!(
+        vault.read_note("Study/Final.md").unwrap().content,
+        "# Draft\n"
+    );
+
+    let collision = vault
+        .rename_entry("Study/Final.md", "Existing")
+        .unwrap_err();
+    assert!(matches!(collision, CoreError::EntryAlreadyExists(_)));
+
+    let renamed_folder = vault.rename_entry("Study", "Archive").unwrap();
+    assert_eq!(renamed_folder.kind, EntryKind::Folder);
+    assert_eq!(renamed_folder.name, "Archive");
+    assert_eq!(renamed_folder.relative_path, "Archive");
+    assert_eq!(
+        vault.read_note("Archive/Final.md").unwrap().content,
+        "# Draft\n"
+    );
+}
+
+#[test]
+fn move_note_and_folder_supports_root_nested_and_rejects_cycles_and_collisions() {
+    let dir = TempDir::new().unwrap();
+    let vault = Vault::create(dir.path()).unwrap();
+
+    vault.create_folder(None, "Inbox").unwrap();
+    vault.create_folder(None, "Archive").unwrap();
+    vault.create_folder(Some("Archive"), "2026").unwrap();
+    vault.create_note_in(Some("Inbox"), "Todo").unwrap();
+    vault.write_note("Inbox/Todo.md", "- [ ] ship\n").unwrap();
+
+    // Move Note from Inbox to Archive/2026.
+    let moved_note = vault
+        .move_entry("Inbox/Todo.md", Some("Archive/2026"))
+        .unwrap();
+    assert_eq!(moved_note.kind, EntryKind::Note);
+    assert_eq!(moved_note.relative_path, "Archive/2026/Todo.md");
+    assert_eq!(
+        vault.read_note("Archive/2026/Todo.md").unwrap().content,
+        "- [ ] ship\n"
+    );
+
+    // Move Note back to Vault root.
+    let to_root = vault.move_entry("Archive/2026/Todo.md", None).unwrap();
+    assert_eq!(to_root.relative_path, "Todo.md");
+
+    // Reject moving folder into itself or a descendant.
+    let self_move = vault.move_entry("Archive", Some("Archive")).unwrap_err();
+    assert!(matches!(self_move, CoreError::InvalidMoveDestination(_)));
+    assert_eq!(
+        ErrorPayload::from(&self_move).code,
+        "INVALID_MOVE_DESTINATION"
+    );
+
+    let desc_move = vault
+        .move_entry("Archive", Some("Archive/2026"))
+        .unwrap_err();
+    assert!(matches!(desc_move, CoreError::InvalidMoveDestination(_)));
+
+    // Move folder Inbox into Archive.
+    let moved_folder = vault.move_entry("Inbox", Some("Archive")).unwrap();
+    assert_eq!(moved_folder.kind, EntryKind::Folder);
+    assert_eq!(moved_folder.relative_path, "Archive/Inbox");
+    assert!(dir.path().join("Archive/Inbox").is_dir());
+
+    // Reject collision at destination.
+    vault.create_note_in(Some("Archive"), "Todo").unwrap();
+    let collision = vault.move_entry("Todo.md", Some("Archive")).unwrap_err();
+    assert!(matches!(collision, CoreError::EntryAlreadyExists(_)));
+}
+
+#[test]
+fn delete_entry_uses_trash_never_silently_deletes_and_supports_explicit_permanent_delete() {
+    let dir = TempDir::new().unwrap();
+    let vault = Vault::create(dir.path()).unwrap();
+
+    vault.create_folder(None, "Folder").unwrap();
+    vault.create_note_in(Some("Folder"), "One").unwrap();
+    vault.create_note_in(None, "RootNote").unwrap();
+
+    // Trash unavailable must fail without touching disk.
+    let failing = FakeTrashProvider::failing("no trash daemon");
+    let err = vault
+        .delete_entry_with_trash("RootNote.md", false, &failing)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::TrashUnavailable(_)));
+    assert_eq!(ErrorPayload::from(&err).code, "TRASH_UNAVAILABLE");
+    assert!(dir.path().join("RootNote.md").is_file());
+
+    // Explicit permanent deletion succeeds even when trash is unavailable.
+    vault
+        .delete_entry_with_trash("RootNote.md", true, &failing)
+        .unwrap();
+    assert!(!dir.path().join("RootNote.md").exists());
+
+    // Default deletion sends non-empty folder to TrashProvider.
+    let (trash, trashed_paths) = FakeTrashProvider::succeeding();
+    vault
+        .delete_entry_with_trash("Folder", false, &trash)
+        .unwrap();
+    assert!(!dir.path().join("Folder").exists());
+    assert_eq!(trashed_paths.lock().unwrap().len(), 1);
+
+    // Reject deleting .open-notes.
+    let meta_err = vault
+        .delete_entry_with_trash(".open-notes", true, &trash)
+        .unwrap_err();
+    assert!(matches!(meta_err, CoreError::InvalidPath(_)));
+}
+
+#[test]
+fn vault_config_attachments_folder_persists_validates_and_hides_from_tree() {
+    let dir = TempDir::new().unwrap();
+    let vault = Vault::create(dir.path()).unwrap();
+
+    assert_eq!(vault.config().unwrap().attachments_folder, "attachments");
+
+    // Default attachments folder is hidden from tree even if it exists on disk.
+    fs::create_dir_all(dir.path().join("attachments")).unwrap();
+    fs::create_dir_all(dir.path().join("notes")).unwrap();
+    let tree = vault.list_tree().unwrap();
+    assert_eq!(tree.len(), 1);
+    assert!(matches!(&tree[0], TreeEntry::Folder { name, .. } if name == "notes"));
+
+    // Updating attachments_folder persists in config.json and hides the new folder.
+    let updated = vault.update_attachments_folder("media/files").unwrap();
+    assert_eq!(updated.attachments_folder, "media/files");
+    fs::create_dir_all(dir.path().join("media/files")).unwrap();
+    let tree_after = vault.list_tree().unwrap();
+    // "attachments" is now visible (no longer configured), while "media/files" is hidden.
+    let media_folder = tree_after
+        .iter()
+        .find(|e| matches!(e, TreeEntry::Folder { name, .. } if name == "media"));
+    if let Some(TreeEntry::Folder { children, .. }) = media_folder {
+        assert!(children.is_empty());
+    }
+
+    for bad in ["", "/abs", "../outside", ".open-notes", "a/.hidden", "a\\b"] {
+        let err = vault.update_attachments_folder(bad).unwrap_err();
+        assert!(
+            matches!(err, CoreError::InvalidConfigValue { .. }),
+            "expected InvalidConfigValue for {bad:?}, got {err:?}"
+        );
+        assert_eq!(ErrorPayload::from(&err).code, "INVALID_CONFIG_VALUE");
+    }
+}
+
+#[test]
+fn save_attachments_creates_folder_lazily_avoids_collisions_and_builds_relative_markdown() {
+    let dir = TempDir::new().unwrap();
+    let vault = Vault::create(dir.path()).unwrap();
+    vault.create_folder(None, "Study").unwrap();
+    vault.create_folder(Some("Study"), "Rust").unwrap();
+    vault.create_note_in(Some("Study/Rust"), "Guide").unwrap();
+
+    // Attachments folder does not exist before first attachment.
+    assert!(!dir.path().join("attachments").exists());
+
+    // Clipboard image without name gets timestamp name and relative embed from nested Note.
+    let pasted = vault
+        .save_attachment_bytes(
+            "Study/Rust/Guide.md",
+            b"fake-png-bytes",
+            None,
+            Some("image/png"),
+        )
+        .unwrap();
+    assert!(dir.path().join("attachments").is_dir());
+    assert!(pasted.is_image);
+    assert!(pasted.file_name.starts_with("pasted-image-"));
+    assert!(pasted.file_name.ends_with(".png"));
+    assert_eq!(
+        pasted.markdown,
+        format!(
+            "![{}](../../attachments/{})",
+            pasted.file_name.trim_end_matches(".png"),
+            pasted.file_name
+        )
+    );
+
+    // Named attachment with spaces gets URL-encoded and collision-suffixed on repeat.
+    let first = vault
+        .save_attachment_bytes(
+            "Study/Rust/Guide.md",
+            b"pdf-1",
+            Some("My Spec.pdf"),
+            Some("application/pdf"),
+        )
+        .unwrap();
+    assert!(!first.is_image);
+    assert_eq!(first.file_name, "My Spec.pdf");
+    assert_eq!(
+        first.markdown,
+        "[My Spec.pdf](../../attachments/My%20Spec.pdf)"
+    );
+
+    let second = vault
+        .save_attachment_bytes(
+            "Study/Rust/Guide.md",
+            b"pdf-2",
+            Some("My Spec.pdf"),
+            Some("application/pdf"),
+        )
+        .unwrap();
+    assert_eq!(second.file_name, "My Spec-2.pdf");
+    assert_eq!(
+        second.markdown,
+        "[My Spec-2.pdf](../../attachments/My%20Spec-2.pdf)"
+    );
+    assert_eq!(
+        fs::read(dir.path().join("attachments/My Spec.pdf")).unwrap(),
+        b"pdf-1"
+    );
+    assert_eq!(
+        fs::read(dir.path().join("attachments/My Spec-2.pdf")).unwrap(),
+        b"pdf-2"
+    );
+
+    // Saving from an external source file path copies bytes into the Vault.
+    let external_dir = TempDir::new().unwrap();
+    let external_img = external_dir.path().join("diagram.webp");
+    fs::write(&external_img, b"webp-data").unwrap();
+
+    let from_path = vault
+        .save_attachment_from_path("Root.md", &external_img)
+        .unwrap();
+    assert!(from_path.is_image);
+    assert_eq!(from_path.relative_path, "attachments/diagram.webp");
+    assert_eq!(from_path.markdown, "![diagram](attachments/diagram.webp)");
+    assert_eq!(
+        fs::read(dir.path().join("attachments/diagram.webp")).unwrap(),
+        b"webp-data"
+    );
 }

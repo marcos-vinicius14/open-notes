@@ -3,6 +3,7 @@ import {
   formatIpcError,
   type NoteDocument,
   type RecentVault,
+  type SavedAttachment,
   type VaultClient,
   type VaultSession,
 } from "../ipc";
@@ -15,6 +16,28 @@ export interface SessionError {
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 500;
+
+function isAffectedPath(activePath: string, targetPath: string): boolean {
+  return activePath === targetPath || activePath.startsWith(`${targetPath}/`);
+}
+
+function remapPath(
+  activePath: string,
+  oldTargetPath: string,
+  newTargetPath: string,
+): string {
+  if (activePath === oldTargetPath) {
+    return newTargetPath;
+  }
+  return `${newTargetPath}${activePath.slice(oldTargetPath.length)}`;
+}
+
+function stemFromPath(relativePath: string): string {
+  const fileName = relativePath.split("/").pop() ?? relativePath;
+  return fileName.toLowerCase().endsWith(".md")
+    ? fileName.slice(0, -3)
+    : fileName;
+}
 
 export function useVaultSession(client: VaultClient) {
   const [isLoadingStartup, setIsLoadingStartup] = useState(true);
@@ -307,12 +330,15 @@ export function useVaultSession(client: VaultClient) {
   );
 
   const createNote = useCallback(
-    async (name: string): Promise<boolean> => {
+    async (
+      name: string,
+      parentRelativePath?: string | null,
+    ): Promise<boolean> => {
       const flushed = await flushPendingSave();
       if (!flushed) {
         return false;
       }
-      const result = await client.createNote(name);
+      const result = await client.createNote(name, parentRelativePath);
       setVault((current) =>
         current ? { ...current, tree: result.tree } : current,
       );
@@ -322,6 +348,206 @@ export function useVaultSession(client: VaultClient) {
       return true;
     },
     [client, flushPendingSave, updateSaveStatus],
+  );
+
+  const createFolder = useCallback(
+    async (
+      name: string,
+      parentRelativePath?: string | null,
+    ): Promise<string> => {
+      const result = await client.createFolder(name, parentRelativePath);
+      setVault((current) =>
+        current ? { ...current, tree: result.tree } : current,
+      );
+      setError(null);
+      return result.entry.relativePath;
+    },
+    [client],
+  );
+
+  const renameEntry = useCallback(
+    async (relativePath: string, newName: string): Promise<string> => {
+      const currentActive = activeNoteRef.current;
+      const affectsActive =
+        currentActive !== null &&
+        isAffectedPath(currentActive.relativePath, relativePath);
+      if (affectsActive) {
+        const flushed = await flushPendingSave();
+        if (!flushed) {
+          throw new Error("Could not save pending changes before renaming.");
+        }
+      }
+
+      const result = await client.renameEntry(relativePath, newName);
+      setVault((current) =>
+        current ? { ...current, tree: result.tree } : current,
+      );
+      if (affectsActive) {
+        setActiveNote((current) => {
+          if (!current || !isAffectedPath(current.relativePath, relativePath)) {
+            return current;
+          }
+          const nextPath = remapPath(
+            current.relativePath,
+            relativePath,
+            result.entry.relativePath,
+          );
+          return {
+            ...current,
+            relativePath: nextPath,
+            name: stemFromPath(nextPath),
+          };
+        });
+      }
+      setError(null);
+      return result.entry.relativePath;
+    },
+    [client, flushPendingSave],
+  );
+
+  const moveEntry = useCallback(
+    async (
+      relativePath: string,
+      destinationFolder: string | null,
+    ): Promise<string> => {
+      const currentActive = activeNoteRef.current;
+      const affectsActive =
+        currentActive !== null &&
+        isAffectedPath(currentActive.relativePath, relativePath);
+      if (affectsActive) {
+        const flushed = await flushPendingSave();
+        if (!flushed) {
+          throw new Error("Could not save pending changes before moving.");
+        }
+      }
+
+      const result = await client.moveEntry(relativePath, destinationFolder);
+      setVault((current) =>
+        current ? { ...current, tree: result.tree } : current,
+      );
+      if (affectsActive) {
+        setActiveNote((current) => {
+          if (!current || !isAffectedPath(current.relativePath, relativePath)) {
+            return current;
+          }
+          const nextPath = remapPath(
+            current.relativePath,
+            relativePath,
+            result.entry.relativePath,
+          );
+          return {
+            ...current,
+            relativePath: nextPath,
+            name: stemFromPath(nextPath),
+          };
+        });
+      }
+      setError(null);
+      return result.entry.relativePath;
+    },
+    [client, flushPendingSave],
+  );
+
+  const deleteEntry = useCallback(
+    async (relativePath: string, permanent = false): Promise<void> => {
+      const currentActive = activeNoteRef.current;
+      const affectsActive =
+        currentActive !== null &&
+        isAffectedPath(currentActive.relativePath, relativePath);
+
+      if (affectsActive) {
+        clearSaveTimer();
+        pendingEditRef.current = null;
+      }
+
+      const updatedTree = await client.deleteEntry(relativePath, permanent);
+      setVault((current) =>
+        current ? { ...current, tree: updatedTree } : current,
+      );
+      if (affectsActive) {
+        setActiveNote(null);
+        updateSaveStatus("saved");
+      }
+      setError(null);
+    },
+    [clearSaveTimer, client, updateSaveStatus],
+  );
+
+  const updateAttachmentsFolder = useCallback(
+    async (attachmentsFolder: string): Promise<void> => {
+      const result = await client.updateVaultConfig(attachmentsFolder);
+      setVault((current) =>
+        current
+          ? { ...current, config: result.config, tree: result.tree }
+          : current,
+      );
+      setError(null);
+    },
+    [client],
+  );
+
+  const saveAttachmentBytes = useCallback(
+    async (
+      bytes: Uint8Array,
+      suggestedName?: string | null,
+      mimeType?: string | null,
+    ): Promise<SavedAttachment | null> => {
+      const current = activeNoteRef.current;
+      if (!current) {
+        return null;
+      }
+      try {
+        const saved = await client.saveAttachmentBytes(
+          current.relativePath,
+          bytes,
+          suggestedName,
+          mimeType,
+        );
+        setError(null);
+        return saved;
+      } catch (err) {
+        setError({
+          message: formatIpcError(err),
+          canRetrySave: false,
+        });
+        return null;
+      }
+    },
+    [client],
+  );
+
+  const attachFilesWithPicker = useCallback(async (): Promise<
+    SavedAttachment[]
+  > => {
+    const current = activeNoteRef.current;
+    if (!current) {
+      return [];
+    }
+    try {
+      const paths = await client.pickFiles("Attach file");
+      const results: SavedAttachment[] = [];
+      for (const sourcePath of paths) {
+        const saved = await client.saveAttachmentFromPath(
+          current.relativePath,
+          sourcePath,
+        );
+        results.push(saved);
+      }
+      setError(null);
+      return results;
+    } catch (err) {
+      setError({
+        message: formatIpcError(err),
+        canRetrySave: false,
+      });
+      return [];
+    }
+  }, [client]);
+
+  const resolveAssetUrl = useCallback(
+    (vaultPath: string, relativePath: string) =>
+      client.resolveAssetUrl(vaultPath, relativePath),
+    [client],
   );
 
   const dismissError = useCallback(() => {
@@ -344,6 +570,14 @@ export function useVaultSession(client: VaultClient) {
     createVaultWithPicker,
     removeRecentVault,
     createNote,
+    createFolder,
+    renameEntry,
+    moveEntry,
+    deleteEntry,
+    updateAttachmentsFolder,
+    saveAttachmentBytes,
+    attachFilesWithPicker,
+    resolveAssetUrl,
     dismissError,
   };
 }

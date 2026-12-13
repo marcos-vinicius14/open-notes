@@ -14,6 +14,7 @@
     "lint:rust": "cargo clippy --workspace --all-targets -- -D warnings",
     "typecheck": "pnpm -C apps/desktop typecheck",
     "test:web": "pnpm -C apps/desktop test",
+    "test:e2e": "pnpm -C apps/desktop test:e2e",
     "test:rust": "cargo test --workspace",
     "verify:web": "pnpm format:web:check && pnpm lint:web && pnpm typecheck && pnpm test:web",
     "verify:rust": "pnpm format:rust:check && pnpm lint:rust && pnpm test:rust",

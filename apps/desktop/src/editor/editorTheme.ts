@@ -127,6 +127,19 @@ const baseEditorTheme = EditorView.theme({
     width: "15px",
     height: "15px",
   },
+  ".cm-lp-image-wrapper": {
+    display: "inline-block",
+    marginBlock: "8px",
+    maxWidth: "100%",
+  },
+  ".cm-lp-image": {
+    display: "block",
+    maxWidth: "100%",
+    maxHeight: "480px",
+    borderRadius: cssVar(tokens.radiusMd),
+    border: `1px solid ${cssVar(tokens.borderSubtle)}`,
+    objectFit: "contain",
+  },
 });
 
 const livePreviewFontTheme = EditorView.theme({
