@@ -18,10 +18,10 @@ flowchart LR
 
 | # | Ticket | Blocked by | Delivers |
 |---|--------|-----------|----------|
-| 00 | [Repository, Monorepo & Tauri v2 Initial Setup](../.scratch/mvp/issues/00-repository-monorepo-and-tauri-setup.md) | — | Git repo, README, MIT license, Rust + React monorepo with a typed IPC "hello" |
-| 01 | [Engineering Guardrails](../.scratch/mvp/issues/01-engineering-guardrails.md) | 00 | rustfmt, clippy, ESLint, Prettier, tsc, test runners, one verify command, pre-commit hooks |
-| 02 | [Open/Create Vault & Markdown Editor](../.scratch/mvp/issues/02-vault-and-editor-tracer-bullet.md) | 01 | Open/create/switch **Vaults**, file tree, CodeMirror 6 editing with faithful Markdown |
-| 03 | [Note & Folder Management + Attachments](../.scratch/mvp/issues/03-note-folder-management-and-attachments.md) | 02 | CRUD/move for **Notes** and folders, pasted attachments |
+| 00 | [Repository & Workspace Setup](../.scratch/mvp/issues/00-repository-monorepo-and-tauri-setup.md) | — | Git repo, README, MIT license, Cargo workspace (originally Tauri v2 + React; migrated to pure Rust/Rune in ADR-0005) |
+| 01 | [Engineering Guardrails](../.scratch/mvp/issues/01-engineering-guardrails.md) | 00 | `rustfmt`, `clippy -D warnings`, unified `make verify` / `make test-e2e`, shell `.githooks/pre-commit` |
+| 02 | [Open/Create Vault & Markdown Editor](../.scratch/mvp/issues/02-vault-and-editor-tracer-bullet.md) | 01 | Open/create/switch **Vaults**, file tree, faithful Markdown Source + Preview editor (Rune) |
+| 03 | [Note & Folder Management + Attachments](../.scratch/mvp/issues/03-note-folder-management-and-attachments.md) | 02 | CRUD/Move/OS Trash for **Notes** and folders, Vim shortcuts, picker/drop/clipboard **Attachments** |
 | 04 | [Index, Search & Quick Switcher](../.scratch/mvp/issues/04-index-search-and-quick-switcher.md) | 02 | Rebuildable FTS5 **Index**, search, Quick Switcher, Command Palette, **Protected Note** exclusion |
 | 05 | [Frontmatter, Tags, Wikilinks & Backlinks](../.scratch/mvp/issues/05-frontmatter-tags-links-backlinks.md) | 03, 04 | **Frontmatter**, tags, link navigation, **Backlinks** panel, link rewriting on rename |
 | 06 | [Filesystem Watcher & Conflicts](../.scratch/mvp/issues/06-filesystem-watcher-and-conflicts.md) | 04 | Live sync with external edits, auto-reload, conflict banner |
@@ -31,6 +31,8 @@ flowchart LR
 
 ## After MVP
 
-- v0.2: JS/TS WebView plugin loader & SDK, first UI **Plugin** (Calendar or Kanban)
+- Declarative/WASM sandboxed UI **Plugin** runtime under the same **Capability** gate (ADR-0006), first UI **Plugin** (Calendar or Kanban)
+- Inline Live Preview enhancements for the Rune Markdown editor
+- Native OS installer packaging (`.deb`, `.AppImage`, `.dmg`, `.msi`)
 - Selective encryption for **Protected Notes** (ADR-0001)
 - **Backup** plugins (Google Drive, GitHub), later **Sync**

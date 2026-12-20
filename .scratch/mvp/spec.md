@@ -8,15 +8,15 @@ People who study, build software, and maintain long-term personal knowledge want
 
 ## Solution
 
-Open Notes is a local-first, modular desktop application built with Tauri v2 (Rust core and TypeScript/React frontend) that starts with a lean core for creating, editing, searching, and organizing plain Markdown **Notes** inside user-chosen **Vaults**. A disposable local **Index** powers instant full-text search, tag lookup, and **Backlink** resolution while keeping the filesystem as the single source of truth. Modularity is enforced from day one through a capability-based **Plugin** architecture mediated by the Rust core, validated in the MVP by a first-party local MCP **Plugin** that lets coding agents search and read authorized **Notes**, create or append notes in controlled areas, and submit **Change Proposals** with visual diff previews for any edit or deletion of existing **Notes**.
+Open Notes is a local-first, modular desktop application built in 100% Rust with a native GPU-rendered Rune desktop shell (`anomalyco/rune`, ADR-0005) and a UI-agnostic Rust core that starts with a lean core for creating, editing, searching, and organizing plain Markdown **Notes** inside user-chosen **Vaults**. A disposable local **Index** powers instant full-text search, tag lookup, and **Backlink** resolution while keeping the filesystem as the single source of truth. Modularity is enforced from day one through a capability-based **Plugin** architecture mediated by the Rust core (ADR-0006), validated in the MVP by a first-party local MCP **Plugin** that lets coding agents search and read authorized **Notes**, create or append notes in controlled areas, and submit **Change Proposals** with visual diff previews for any edit or deletion of existing **Notes**.
 
 ## User Stories
 
-### Project Foundation & Monorepo Setup
+### Project Foundation & Workspace Setup
 
-1. As a developer, I want a single monorepo containing the Rust workspace (core library, Tauri desktop shell, and MCP bridge binary) and the TypeScript/React frontend workspace, so that shared contracts, builds, and tests are coordinated in one repository.
-2. As a developer, I want reproducible build, lint, type-check, and test commands across both Rust and TypeScript workspaces, so that I can verify changes reliably on Linux, macOS, and Windows.
-3. As a developer, I want the Tauri v2 desktop shell wired cleanly to the Rust core and React frontend with a typed IPC boundary, so that frontend features and future plugins interact with the core through a single well-defined contract.
+1. As a developer, I want a single Rust Cargo workspace containing the core library, the Rune desktop shell, and the MCP bridge binary, so that shared contracts, builds, and tests are coordinated in one repository.
+2. As a developer, I want reproducible build, lint, format, and test commands across the Cargo workspace, so that I can verify changes reliably on Linux, macOS, and Windows.
+3. As a developer, I want the Rune desktop shell wired directly to the UI-agnostic Rust core without IPC serialization overhead, so that desktop features and future **Plugins** interact with the core through a single well-defined contract.
 
 ### Vault Management & Filesystem Integrity
 
@@ -69,14 +69,13 @@ Open Notes is a local-first, modular desktop application built with Tauri v2 (Ru
 
 ## Implementation Decisions
 
-### Monorepo & Initial Project Setup
+### Cargo Workspace & Initial Project Setup
 
-- **Monorepo structure**: A single repository hosting a Rust Cargo workspace alongside a TypeScript/Node frontend workspace.
-  - **Core library crate**: Pure Rust domain and application logic (Vault management, Markdown/Frontmatter/link/tag parsing, SQLite FTS5 **Index**, filesystem watcher, **Plugin** registry, **Capability** gate, **Change Proposal** manager, and Protected Note boundary handling), completely independent of Tauri GUI APIs so it can be embedded by both the desktop app and the `stdio` MCP bridge.
-  - **Tauri desktop shell crate**: Tauri v2 application wiring the core library crate to typed IPC commands, window lifecycle, and the app-hosted localhost MCP server.
+- **Workspace structure**: A single 100% Rust Cargo workspace (`edition = "2021"`, `resolver = "2"`):
+  - **Core library crate (`open-notes-core`)**: Pure Rust domain and application logic (**Vault** management, Markdown/**Frontmatter**/link/tag parsing, SQLite FTS5 **Index**, filesystem watcher, **Plugin** registry, **Capability** gate, **Change Proposal** manager, and **Protected Note** boundary handling), completely independent of GUI APIs so it can be embedded by both the desktop app and the `stdio` MCP bridge.
+  - **Desktop shell crate (`open-notes-desktop`)**: Native GPU-rendered Rune application (`#![forbid(unsafe_code)]`, ADR-0005) calling `open-notes-core` directly and managing window lifecycle, Cajueiro Light/Dark/System themes, XDG configuration (`$XDG_CONFIG_HOME/open-notes/`), and (in Ticket 08) the app-hosted localhost MCP server.
   - **MCP stdio bridge binary crate (`open-notes-mcp`)**: Lightweight CLI executable implementing MCP over `stdio` that authenticates and forwards requests to the running desktop app's localhost MCP server, or falls back to direct read-only access via the core library crate when the desktop app is closed.
-  - **Frontend workspace package**: TypeScript + React + CodeMirror 6 desktop UI communicating with the Rust core exclusively through the typed Tauri IPC client layer.
-- **Target platforms**: Tauri v2 targeting Desktop (Linux, macOS, and Windows).
+- **Target platforms**: Desktop (Linux, macOS, and Windows). Native OS installer bundles are deferred past initial v0.1 migration.
 - **Language**: All code, identifiers, schemas, glossary terms, ADRs, and documentation are written in English.
 
 ### Vault, Note Identity & Index
@@ -93,10 +92,10 @@ Open Notes is a local-first, modular desktop application built with Tauri v2 (Ru
   - Protected artifacts are never ingested into the plaintext on-disk SQLite FTS5 **Index**.
   - Core query and read APIs filter out **Protected Notes** for all **Plugins** unless the caller holds the `notes:read-protected` **Capability** explicitly approved by the user.
 
-### Capability-Based Plugin Architecture (ADR-0002)
+### Capability-Based Plugin Architecture (ADR-0006)
 
 - **Plugin Registry & Capability Gate**: Built into the Rust core in v0.1. Every **Plugin** declares a manifest of required **Capabilities** (`notes:read`, `notes:write`, `notes:read-protected`, `index:query`, `ui:view`, `ui:command`, `storage:plugin`, `network:http`, `mcp:serve`). Enablement and granted **Capabilities** are persisted per **Vault**; installed plugin artifacts reside in the OS application data directory rather than being duplicated per **Vault**.
-- **Two-tier runtime**: Optional native Rust modules (used for the local MCP **Plugin** in v0.1 and Backup post-MVP) share the same registry, enablement, and **Capability** contract as future JS/TS WebView **Plugins** (whose dynamic loader and SDK ship in v0.2).
+- **Native + future declarative/WASM runtime**: Optional native Rust first-party modules (used for the local MCP **Plugin** in v0.1 and **Backup** post-MVP) share the same registry, enablement, and **Capability** contract as future declarative/WASM sandboxed UI **Plugins** (replacing the dropped Tauri JS/TS WebView plugin tier).
 
 ### Local MCP Plugin & Change Proposals (ADR-0003)
 
@@ -107,10 +106,10 @@ Open Notes is a local-first, modular desktop application built with Tauri v2 (Ru
   - *Destructive/mutating existing notes (always requires explicit UI approval)*: `propose_edit(path, new_content, reason)`, `propose_delete(path, reason)`.
 - **Change Proposal lifecycle**: Submitting `propose_edit` or `propose_delete` creates an in-memory **Change Proposal** in the Rust core, notifies the React UI to display a diff preview and reason, and awaits user approval, rejection, or configurable timeout before returning the outcome to the MCP client. Approving applies the change atomically to disk and updates the **Index**; rejecting or timing out leaves disk untouched.
 
-### Frontend & Editor
+### Desktop UI & Editor (Rune)
 
-- **Editor**: CodeMirror 6 configured for Markdown-first editing with Live Preview, wikilink completion/navigation, tag highlighting, and faithful plain-text `.md` serialization.
-- **Core UI surfaces**: Vault switcher, collapsible file tree, Markdown editor, **Backlinks** & tags panel, Quick Switcher / Command Palette (`Ctrl/Cmd+K` and `Ctrl/Cmd+P`), external-edit conflict banner, Plugin/MCP settings view, and **Change Proposal** diff review drawer/modal.
+- **Editor**: Rune Markdown editor starting with **Source** (default) and **Preview** modes (`Ctrl/Cmd+E`), preserving exact `.md` bytes and CRLF line endings on disk, with debounced autosave (500 ms), manual save (`Ctrl/Cmd+S`), clickable task checkboxes in Preview, and inline local **Attachment** images. Inline Live Preview (hiding raw syntax outside the active line) is deferred to post-v0.1.
+- **Core UI surfaces**: **Vault** switcher, collapsible file tree (Vim/arrow shortcuts, CRUD, Move modal, OS Trash confirmation), Source/Preview Markdown editor, Cajueiro Light/Dark/System themes, **Vault** Settings, Keyboard Shortcuts help, and (in Tickets 04–09) **Backlinks** & tags panel, Quick Switcher / Command Palette (`Ctrl/Cmd+K` and `Ctrl/Cmd+P`), external-edit conflict banner, **Plugin**/MCP settings view, and **Change Proposal** diff review drawer/modal.
 
 ## Testing Decisions
 
@@ -124,7 +123,7 @@ Open Notes is a local-first, modular desktop application built with Tauri v2 (Ru
 
 1. **Rust Core Command/Service Seam (primary seam)**: Exercises the high-level core command interface shared by Tauri IPC and the MCP server against real temporary **Vaults** and SQLite FTS5. Covers **Vault** lifecycle, **Note** CRUD, **Frontmatter**/tag/wikilink/**Backlink** indexing, FTS5 search, link updates on rename/move, external filesystem change reconciliation, **Protected Note** exclusion rules, per-**Vault** **Capability** gating, and **Change Proposal** state transitions.
 2. **Local MCP Protocol & Stdio Bridge Seam**: Exercises the real MCP JSON-RPC protocol over both the app-hosted localhost server and the spawned `open-notes-mcp` `stdio` binary against a real temporary **Vault**. Covers token authentication, folder allowlist/denylist enforcement, **Protected Note** invisibility, all v0.1 MCP tools, **Change Proposal** blocking until approved/rejected/timed out via the Core seam, and closed-app read-only fallback behavior.
-3. **Frontend UI Seam**: Exercises the React + CodeMirror 6 UI over a thin fake Tauri IPC transport for UI-specific behaviors not covered by the Rust seams: Markdown editing and wikilink navigation, file tree operations, Quick Switcher / Command Palette, external-edit conflict prompts, and **Change Proposal** diff review and approval/rejection.
+3. **Native Headless Desktop E2E Seam (ADR-0007)**: Exercises the compiled `open-notes-desktop` binary (`--features tooling`) via Rune's headless runner (`--script`, `--tree` / `--tree-at`, `--snap`) under `llvmpipe` with isolated `XDG_CONFIG_HOME` / `XDG_DATA_HOME` and real OS Trash — covering **Vault** lifecycle, file tree CRUD/Move/Trash/Vim shortcuts, editor modes/task checkboxes/theme persistence, and **Attachments** (`file-dialog`, `drop_files`, PNG `clipboard`). Minimal pure-state unit tests inside `open-notes-desktop` cover fault/edge cases unreachable cleanly in black-box E2E.
 
 ### Prior Art
 
@@ -133,7 +132,9 @@ Open Notes is a local-first, modular desktop application built with Tauri v2 (Ru
 ## Out of Scope
 
 - **Selective encryption implementation**: Encrypting/decrypting **Protected Notes** (`.md.enc`, XChaCha20-Poly1305, Argon2id master password UX, auto-lock, OS keychain integration, and in-memory protected search) is deferred to post-MVP; only the architectural exclusion boundaries are enforced in v0.1.
-- **Dynamic JS/TS WebView plugin loader & SDK**: Deferred to v0.2 alongside the first UI **Plugin** (such as Calendar or Kanban).
+- **Inline Live Preview & WYSIWYG editing**: v0.1 ships **Source** + **Preview** in Rune; inline Live Preview is deferred to post-v0.1.
+- **Native OS installers**: `.deb`, `.AppImage`, `.dmg`, and `.msi` packaging are deferred until v0.1 release wrap-up.
+- **Dynamic declarative/WASM UI plugin runtime & SDK**: Deferred post-MVP alongside the first UI **Plugin** (such as Calendar or Kanban).
 - **Optional UI Plugins**: Calendar, Kanban, and third-party plugin marketplace/distribution.
 - **Backup and Sync**: Remote **Backup** plugins (Google Drive, GitHub) and multi-device **Sync** with conflict resolution.
 - **Mobile platforms**: iOS and Android builds.
@@ -144,5 +145,7 @@ Open Notes is a local-first, modular desktop application built with Tauri v2 (Ru
 - Canonical domain terminology is maintained in [GLOSSARY.md](../../GLOSSARY.md).
 - Key architectural trade-offs governing this specification are recorded in:
   - [0001-selective-encryption-over-plain-markdown.md](../../docs/adr/0001-selective-encryption-over-plain-markdown.md)
-  - [0002-capability-based-plugin-architecture.md](../../docs/adr/0002-capability-based-plugin-architecture.md)
   - [0003-mcp-app-server-with-stdio-bridge.md](../../docs/adr/0003-mcp-app-server-with-stdio-bridge.md)
+  - [0005-native-gpu-ui-with-rune.md](../../docs/adr/0005-native-gpu-ui-with-rune.md)
+  - [0006-native-and-wasm-capability-plugin-architecture.md](../../docs/adr/0006-native-and-wasm-capability-plugin-architecture.md)
+  - [0007-native-headless-e2e-testing-with-rune.md](../../docs/adr/0007-native-headless-e2e-testing-with-rune.md)
