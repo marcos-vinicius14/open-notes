@@ -6,6 +6,13 @@ Please note that this project follows a [Code of Conduct](CODE_OF_CONDUCT.md). B
 
 ---
 
+## Ways to Contribute
+
+1. **Open a Pull Request** — follow the setup, guidelines, and verification steps below to submit a PR against `main`.
+2. **Have your coding agent open an issue** — have your agent [open an issue](https://github.com/marcos-vinicius14/open-notes/issues) with a clear description of the bug, reproduction details, or feature idea, and the maintainer will review and triage it later.
+
+---
+
 ## Before You Start
 
 - **Roadmap & Issues**: Check the open [GitHub Issues](https://github.com/marcos-vinicius14/open-notes/issues) and [docs/roadmap.md](docs/roadmap.md).

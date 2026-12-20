@@ -63,7 +63,10 @@ cargo test --workspace
 
 ## Contributing
 
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow, commit conventions, and pull request guidelines, and review [GLOSSARY.md](GLOSSARY.md) and [docs/roadmap.md](docs/roadmap.md) to align with our domain terminology and roadmap.
+Contributions are welcome in two ways:
+
+1. **Open a Pull Request:** Read [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow, commit conventions, and pull request guidelines, and review [GLOSSARY.md](GLOSSARY.md) and [docs/roadmap.md](docs/roadmap.md) to align with our domain terminology and roadmap.
+2. **Have your agent open an issue:** Have your coding agent [open an issue](https://github.com/marcos-vinicius14/open-notes/issues) describing the bug, reproduction steps, or feature idea — the maintainer will review it later.
 
 Run verification before opening a pull request:
 
