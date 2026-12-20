@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/open-notes-core", "crates/open-notes-mcp", "apps/desktop/src-tauri"]
+members = ["crates/open-notes-core", "crates/open-notes-mcp", "apps/desktop"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,3 +15,9 @@ thiserror = "2"
 tempfile = "3"
 trash = "5"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+strip = "symbols"
+codegen-units = 1
