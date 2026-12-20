@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+set -eu
+
+STAGED_RS="$(git diff --cached --name-only --diff-filter=ACM -- '*.rs')"
+if [ -n "$STAGED_RS" ]; then
+    echo "Checking formatting on staged Rust files..."
+    printf '%s\n' "$STAGED_RS" | xargs rustfmt --edition 2021 --check
+fi
+
+echo "Running cargo clippy across workspace..."
+cargo clippy --workspace --all-targets -- -D warnings

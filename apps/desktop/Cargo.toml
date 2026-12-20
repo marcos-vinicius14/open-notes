@@ -1,0 +1,66 @@
+[package]
+name = "open-notes-desktop"
+description = "Open Notes native GPU-rendered desktop application (Rune)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+tooling = ["rune/tooling"]
+
+[dependencies]
+open-notes-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+rune = { git = "https://github.com/anomalyco/rune", rev = "0197d11ed457a23d5e61760fb2156a2019433f50", default-features = false, features = [
+    "full-runtime",
+    "x11",
+    "wayland-csd-frame",
+    "dbus",
+    "desktop-shell",
+    "text-full",
+    "text-edit",
+    "text-selection",
+    "embedded-fonts",
+    "png",
+    "jpeg",
+    "webp",
+    "gif",
+    "svg",
+    "svg-raster",
+    "a11y-tree",
+    "accessibility",
+    "retained-paint",
+    "partial-damage",
+    "cpu-boot",
+    "icons",
+    "app-drag",
+    "virtual-list",
+    "metal-backend",
+    "metal-wgsl-compiler",
+    "wgsl-compiler",
+    "json",
+] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "0197d11ed457a23d5e61760fb2156a2019433f50", default-features = false, features = ["markdown", "syntax"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "e2e_vault_lifecycle"
+required-features = ["tooling"]
+
+[[test]]
+name = "e2e_notes_and_folders"
+required-features = ["tooling"]
+
+[[test]]
+name = "e2e_editor_and_shortcuts"
+required-features = ["tooling"]
+
+[[test]]
+name = "e2e_attachments_and_settings"
+required-features = ["tooling"]

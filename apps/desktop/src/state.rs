@@ -1,0 +1,1397 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use open_notes_core::error::CoreError;
+use open_notes_core::recent::{RecentVault, RecentVaultsStore};
+use open_notes_core::trash::{OsTrashProvider, TrashProvider};
+use open_notes_core::vault::{EntryKind, TreeEntry, Vault, VaultConfig};
+use rune::{ClipboardContent, Image, ImageCache, TextEdit, Tx, WakeKey, Waker};
+
+use crate::config::{
+    config_dir, recent_vaults_store, AppPreferences, PreferencesStore, ThemePreference,
+};
+use crate::markdown_utils::{
+    extract_markdown_image_urls, resolve_relative_vault_path, restore_line_endings, split_crlf,
+    toggle_task_checkbox,
+};
+
+pub const AUTOSAVE_WAKE: WakeKey = WakeKey::new(1);
+pub const AUTOSAVE_DELAY_SECS: f64 = 0.5;
+pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorMode {
+    Source,
+    Preview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveStatus {
+    Saved,
+    Unsaved,
+    Saving,
+    Error,
+}
+
+impl SaveStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Saved => "Saved",
+            Self::Unsaved => "Unsaved",
+            Self::Saving => "Saving…",
+            Self::Error => "Save failed",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveNote {
+    pub relative_path: String,
+    pub name: String,
+    pub uses_crlf: bool,
+    pub last_saved_content: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AppError {
+    pub message: String,
+    pub can_retry_save: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct VisibleTreeRow {
+    pub kind: EntryKind,
+    pub name: String,
+    pub relative_path: String,
+    pub depth: usize,
+    pub parent_path: Option<String>,
+    pub expanded: bool,
+    pub has_children: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveDestination {
+    pub folder_path: Option<String>,
+    pub label: String,
+}
+
+pub enum InlineTreeAction {
+    None,
+    CreateNote {
+        parent: Option<String>,
+        input: TextEdit,
+        error: Option<String>,
+    },
+    CreateFolder {
+        parent: Option<String>,
+        input: TextEdit,
+        error: Option<String>,
+    },
+    Rename {
+        target_path: String,
+        kind: EntryKind,
+        input: TextEdit,
+        error: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextMenuAction {
+    NewNote,
+    NewFolder,
+    Rename,
+    Move,
+    Delete,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextMenuState {
+    pub target_path: String,
+    pub kind: EntryKind,
+    pub selected_index: usize,
+}
+
+impl ContextMenuState {
+    pub fn actions(&self) -> Vec<ContextMenuAction> {
+        let mut out = Vec::new();
+        if self.kind == EntryKind::Folder {
+            out.push(ContextMenuAction::NewNote);
+            out.push(ContextMenuAction::NewFolder);
+        }
+        out.push(ContextMenuAction::Rename);
+        out.push(ContextMenuAction::Move);
+        out.push(ContextMenuAction::Delete);
+        out
+    }
+}
+
+pub enum ActiveModal {
+    None,
+    MoveEntry {
+        target_path: String,
+        target_name: String,
+        destinations: Vec<MoveDestination>,
+        selected_index: usize,
+        error: Option<String>,
+    },
+    DeleteConfirm {
+        target_path: String,
+        target_name: String,
+        kind: EntryKind,
+        descendant_count: usize,
+        trash_unavailable: bool,
+        error: Option<String>,
+    },
+    VaultSettings {
+        attachments_input: Box<TextEdit>,
+        error: Option<String>,
+    },
+    ShortcutsHelp,
+}
+
+pub struct AppState {
+    pub prefs_store: PreferencesStore,
+    pub recent_store: RecentVaultsStore,
+    trash_provider: Box<dyn TrashProvider>,
+    pub preferences: AppPreferences,
+    pub recent_vaults: Vec<RecentVault>,
+    pub vault: Option<Vault>,
+    pub vault_name: String,
+    pub vault_path: String,
+    pub vault_config: VaultConfig,
+    pub tree: Vec<TreeEntry>,
+    pub expanded_folders: HashSet<String>,
+    pub focused_tree_path: Option<String>,
+    pub active_note: Option<ActiveNote>,
+    pub editor: TextEdit,
+    pub editor_mode: EditorMode,
+    pub save_status: SaveStatus,
+    pub autosave_due_at: Option<f64>,
+    pub sidebar_open: bool,
+    pub vault_switcher_open: bool,
+    pub inline_action: InlineTreeAction,
+    pub context_menu: Option<ContextMenuState>,
+    pub active_modal: ActiveModal,
+    pub error: Option<AppError>,
+    pub system_dark: bool,
+    waker: Option<Waker>,
+    image_cache: Option<ImageCache>,
+    pub loaded_images: HashMap<String, Image>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let dir = config_dir();
+        let prefs_store = PreferencesStore::in_config_dir(&dir);
+        let recent_store = recent_vaults_store(&dir);
+        Self::with_stores(prefs_store, recent_store, Box::new(OsTrashProvider), true)
+    }
+
+    pub fn with_stores(
+        prefs_store: PreferencesStore,
+        recent_store: RecentVaultsStore,
+        trash_provider: Box<dyn TrashProvider>,
+        auto_reopen: bool,
+    ) -> Self {
+        let preferences = prefs_store.load();
+        let system_dark = preferences.last_system_dark.unwrap_or(false);
+        let recent_vaults = recent_store.list().unwrap_or_default();
+
+        let mut state = Self {
+            prefs_store,
+            recent_store,
+            trash_provider,
+            preferences,
+            recent_vaults,
+            vault: None,
+            vault_name: String::new(),
+            vault_path: String::new(),
+            vault_config: VaultConfig::default(),
+            tree: Vec::new(),
+            expanded_folders: HashSet::new(),
+            focused_tree_path: None,
+            active_note: None,
+            editor: new_note_editor(""),
+            editor_mode: EditorMode::Source,
+            save_status: SaveStatus::Saved,
+            autosave_due_at: None,
+            sidebar_open: true,
+            vault_switcher_open: false,
+            inline_action: InlineTreeAction::None,
+            context_menu: None,
+            active_modal: ActiveModal::None,
+            error: None,
+            system_dark,
+            waker: None,
+            image_cache: None,
+            loaded_images: HashMap::new(),
+        };
+
+        if auto_reopen {
+            if let Some(last_path) = state
+                .recent_vaults
+                .iter()
+                .find(|entry| entry.exists)
+                .map(|entry| PathBuf::from(&entry.path))
+            {
+                let _ = state.load_vault_inner(&last_path, false, true);
+            }
+        }
+
+        state
+    }
+
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.image_cache = Some(ImageCache::new(waker.clone()));
+        self.waker = Some(waker);
+        self.preload_active_images();
+    }
+
+    pub fn record_system_dark(&mut self, is_dark: bool) {
+        self.system_dark = is_dark;
+        if self.preferences.last_system_dark != Some(is_dark) {
+            self.preferences.last_system_dark = Some(is_dark);
+            let _ = self.prefs_store.save(&self.preferences);
+        }
+    }
+
+    pub fn theme_preference(&self) -> ThemePreference {
+        self.preferences.theme
+    }
+
+    pub fn cycle_theme(&mut self, tx: &mut Tx) {
+        self.preferences.theme = self.preferences.theme.cycle();
+        let _ = self.prefs_store.save(&self.preferences);
+        tx.set_color_scheme(self.preferences.theme.to_color_scheme());
+    }
+
+    pub fn open_vault(&mut self, path: &Path, tx: Option<&mut Tx>) -> bool {
+        if !self.flush_save(tx) {
+            return false;
+        }
+        self.load_vault_inner(path, false, false)
+    }
+
+    pub fn create_vault(&mut self, path: &Path, tx: Option<&mut Tx>) -> bool {
+        if !self.flush_save(tx) {
+            return false;
+        }
+        self.load_vault_inner(path, true, false)
+    }
+
+    fn load_vault_inner(&mut self, path: &Path, create: bool, silent_failure: bool) -> bool {
+        let vault_res = if create {
+            Vault::create(path)
+        } else {
+            Vault::open(path)
+        };
+        let vault = match vault_res {
+            Ok(v) => v,
+            Err(e) => {
+                if !silent_failure {
+                    self.set_error(e.to_string(), false);
+                }
+                return false;
+            }
+        };
+        let config = match vault.config() {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                if !silent_failure {
+                    self.set_error(e.to_string(), false);
+                }
+                return false;
+            }
+        };
+        let tree = match vault.list_tree() {
+            Ok(t) => t,
+            Err(e) => {
+                if !silent_failure {
+                    self.set_error(e.to_string(), false);
+                }
+                return false;
+            }
+        };
+
+        let info = vault.info();
+        if let Ok(updated) = self.recent_store.record_open(vault.root()) {
+            self.recent_vaults = updated;
+        }
+
+        self.vault_name = info.name;
+        self.vault_path = info.path;
+        self.vault_config = config;
+        self.tree = tree;
+        self.vault = Some(vault);
+        self.expanded_folders.clear();
+        self.focused_tree_path = self.visible_rows().first().map(|r| r.relative_path.clone());
+        self.active_note = None;
+        self.editor = new_note_editor("");
+        self.editor_mode = EditorMode::Source;
+        self.save_status = SaveStatus::Saved;
+        self.autosave_due_at = None;
+        self.vault_switcher_open = false;
+        self.inline_action = InlineTreeAction::None;
+        self.context_menu = None;
+        self.active_modal = ActiveModal::None;
+        self.loaded_images.clear();
+        self.error = None;
+        true
+    }
+
+    pub fn remove_recent_vault(&mut self, path: &str) {
+        match self.recent_store.remove(Path::new(path)) {
+            Ok(updated) => {
+                self.recent_vaults = updated;
+            }
+            Err(e) => {
+                self.set_error(e.to_string(), false);
+            }
+        }
+    }
+
+    pub fn refresh_tree(&mut self) {
+        if let Some(vault) = &self.vault {
+            if let Ok(tree) = vault.list_tree() {
+                self.tree = tree;
+                if let Some(focused) = &self.focused_tree_path {
+                    if find_entry(&self.tree, focused).is_none() {
+                        self.focused_tree_path =
+                            self.visible_rows().first().map(|r| r.relative_path.clone());
+                    }
+                } else {
+                    self.focused_tree_path =
+                        self.visible_rows().first().map(|r| r.relative_path.clone());
+                }
+            }
+        }
+    }
+
+    pub fn visible_rows(&self) -> Vec<VisibleTreeRow> {
+        let mut out = Vec::new();
+        collect_visible_rows(&self.tree, &self.expanded_folders, 0, None, &mut out);
+        out
+    }
+
+    pub fn effective_focused_path(&self) -> Option<String> {
+        if let Some(p) = &self.focused_tree_path {
+            if find_entry(&self.tree, p).is_some() {
+                return Some(p.clone());
+            }
+        }
+        if let Some(note) = &self.active_note {
+            if find_entry(&self.tree, &note.relative_path).is_some() {
+                return Some(note.relative_path.clone());
+            }
+        }
+        self.visible_rows().first().map(|r| r.relative_path.clone())
+    }
+
+    pub fn toggle_folder(&mut self, relative_path: &str) {
+        if !self.expanded_folders.remove(relative_path) {
+            self.expanded_folders.insert(relative_path.to_string());
+        }
+        self.focused_tree_path = Some(relative_path.to_string());
+    }
+
+    pub fn expand_ancestors(&mut self, relative_path: &str) {
+        let mut parts: Vec<&str> = relative_path.split('/').collect();
+        let _ = parts.pop();
+        let mut acc = String::new();
+        for part in parts {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(part);
+            self.expanded_folders.insert(acc.clone());
+        }
+    }
+
+    pub fn select_note(&mut self, relative_path: &str, tx: Option<&mut Tx>) -> bool {
+        if self
+            .active_note
+            .as_ref()
+            .is_some_and(|n| n.relative_path == relative_path)
+        {
+            self.focused_tree_path = Some(relative_path.to_string());
+            return true;
+        }
+        if !self.flush_save(tx) {
+            return false;
+        }
+        let Some(vault) = &self.vault else {
+            return false;
+        };
+        match vault.read_note(relative_path) {
+            Ok(doc) => {
+                let (lf_text, uses_crlf) = split_crlf(&doc.content);
+                self.editor = new_note_editor(&lf_text);
+                self.editor_mode = EditorMode::Source;
+                self.save_status = SaveStatus::Saved;
+                self.autosave_due_at = None;
+                self.active_note = Some(ActiveNote {
+                    relative_path: doc.relative_path.clone(),
+                    name: doc.name,
+                    uses_crlf,
+                    last_saved_content: doc.content,
+                });
+                self.focused_tree_path = Some(doc.relative_path.clone());
+                self.expand_ancestors(&doc.relative_path);
+                self.loaded_images.clear();
+                self.preload_active_images();
+                self.error = None;
+                true
+            }
+            Err(e) => {
+                self.set_error(e.to_string(), false);
+                false
+            }
+        }
+    }
+
+    pub fn on_editor_changed(&mut self, tx: &mut Tx) {
+        if self.active_note.is_none() {
+            return;
+        }
+        self.save_status = SaveStatus::Unsaved;
+        self.autosave_due_at = Some(tx.clock() + AUTOSAVE_DELAY_SECS);
+        tx.wake_after_key(AUTOSAVE_WAKE, AUTOSAVE_DELAY);
+    }
+
+    pub fn poll(&mut self, now_s: f64, tx: &mut Tx) -> bool {
+        if let Some(due) = self.autosave_due_at {
+            if now_s >= due {
+                self.flush_save(Some(tx));
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn flush_save(&mut self, tx: Option<&mut Tx>) -> bool {
+        let Some(note) = self.active_note.as_ref() else {
+            self.autosave_due_at = None;
+            if let Some(tx) = tx {
+                tx.cancel_wake(AUTOSAVE_WAKE);
+            }
+            return true;
+        };
+
+        let disk_content = restore_line_endings(&self.editor.text, note.uses_crlf);
+        if disk_content == note.last_saved_content && self.save_status != SaveStatus::Error {
+            self.save_status = SaveStatus::Saved;
+            self.autosave_due_at = None;
+            if let Some(tx) = tx {
+                tx.cancel_wake(AUTOSAVE_WAKE);
+            }
+            return true;
+        }
+
+        let Some(vault) = &self.vault else {
+            return false;
+        };
+
+        self.save_status = SaveStatus::Saving;
+        let rel = note.relative_path.clone();
+        match vault.write_note(&rel, &disk_content) {
+            Ok(()) => {
+                if let Some(active) = self.active_note.as_mut() {
+                    active.last_saved_content = disk_content;
+                }
+                self.save_status = SaveStatus::Saved;
+                self.autosave_due_at = None;
+                if let Some(tx) = tx {
+                    tx.cancel_wake(AUTOSAVE_WAKE);
+                }
+                if self.error.as_ref().is_some_and(|e| e.can_retry_save) {
+                    self.error = None;
+                }
+                self.preload_active_images();
+                true
+            }
+            Err(e) => {
+                self.save_status = SaveStatus::Error;
+                self.autosave_due_at = None;
+                if let Some(tx) = tx {
+                    tx.cancel_wake(AUTOSAVE_WAKE);
+                }
+                self.set_error(e.to_string(), true);
+                false
+            }
+        }
+    }
+
+    pub fn toggle_editor_mode(&mut self) {
+        if self.active_note.is_none() {
+            return;
+        }
+        self.editor_mode = match self.editor_mode {
+            EditorMode::Source => {
+                self.preload_active_images();
+                EditorMode::Preview
+            }
+            EditorMode::Preview => EditorMode::Source,
+        };
+    }
+
+    pub fn set_editor_mode(&mut self, mode: EditorMode) {
+        if self.active_note.is_none() {
+            return;
+        }
+        self.editor_mode = mode;
+        if mode == EditorMode::Preview {
+            self.preload_active_images();
+        }
+    }
+
+    pub fn toggle_task_at(&mut self, marker_offset: usize, checked: bool) {
+        let Some(updated) = toggle_task_checkbox(&self.editor.text, marker_offset, checked) else {
+            return;
+        };
+        let prev_anchor = self.editor.anchor.min(updated.len());
+        let prev_focus = self.editor.focus.min(updated.len());
+        self.editor.replace_text_recorded(&updated);
+        self.editor.set_selection(prev_anchor, prev_focus);
+        self.save_status = SaveStatus::Unsaved;
+        self.flush_save(None);
+    }
+
+    pub fn start_create_note(&mut self, parent: Option<String>, tx: Option<&mut Tx>) {
+        self.sidebar_open = true;
+        self.context_menu = None;
+        self.vault_switcher_open = false;
+        self.inline_action = InlineTreeAction::CreateNote {
+            parent,
+            input: TextEdit::new(""),
+            error: None,
+        };
+        if let Some(tx) = tx {
+            tx.focus_when_shown("inline-tree-input", true);
+        }
+    }
+
+    pub fn start_create_folder(&mut self, parent: Option<String>, tx: Option<&mut Tx>) {
+        self.sidebar_open = true;
+        self.context_menu = None;
+        self.vault_switcher_open = false;
+        self.inline_action = InlineTreeAction::CreateFolder {
+            parent,
+            input: TextEdit::new(""),
+            error: None,
+        };
+        if let Some(tx) = tx {
+            tx.focus_when_shown("inline-tree-input", true);
+        }
+    }
+
+    pub fn start_rename(&mut self, target_path: &str, tx: Option<&mut Tx>) {
+        let Some(entry) = find_entry(&self.tree, target_path) else {
+            return;
+        };
+        let (kind, display_name) = match entry {
+            TreeEntry::Folder { name, .. } => (EntryKind::Folder, name.clone()),
+            TreeEntry::Note { name, .. } => (
+                EntryKind::Note,
+                name.strip_suffix(".md").unwrap_or(name).to_string(),
+            ),
+        };
+        let mut input = TextEdit::new(&display_name);
+        input.set_selection(0, input.text.len());
+        self.context_menu = None;
+        self.vault_switcher_open = false;
+        self.inline_action = InlineTreeAction::Rename {
+            target_path: target_path.to_string(),
+            kind,
+            input,
+            error: None,
+        };
+        if let Some(tx) = tx {
+            tx.focus_when_shown("inline-tree-input", true);
+        }
+    }
+
+    pub fn commit_inline_action(&mut self, tx: Option<&mut Tx>) {
+        let mut tx_opt = tx;
+        match &self.inline_action {
+            InlineTreeAction::None => {}
+            InlineTreeAction::CreateNote { parent, input, .. } => {
+                let raw_name = input.text.trim().to_string();
+                let parent_clone = parent.clone();
+                if !self.flush_save(tx_opt.as_deref_mut()) {
+                    return;
+                }
+                let created = match &self.vault {
+                    Some(v) => v.create_note_in(parent_clone.as_deref(), &raw_name),
+                    None => return,
+                };
+                match created {
+                    Ok(doc) => {
+                        if let Some(p) = &parent_clone {
+                            self.expanded_folders.insert(p.clone());
+                        }
+                        self.inline_action = InlineTreeAction::None;
+                        self.refresh_tree();
+                        let (lf_text, uses_crlf) = split_crlf(&doc.content);
+                        self.editor = new_note_editor(&lf_text);
+                        self.editor_mode = EditorMode::Source;
+                        self.save_status = SaveStatus::Saved;
+                        self.autosave_due_at = None;
+                        self.active_note = Some(ActiveNote {
+                            relative_path: doc.relative_path.clone(),
+                            name: doc.name,
+                            uses_crlf,
+                            last_saved_content: doc.content,
+                        });
+                        self.focused_tree_path = Some(doc.relative_path);
+                        self.loaded_images.clear();
+                        self.error = None;
+                        if let Some(tx) = tx_opt {
+                            tx.focus_when_shown("note-editor", true);
+                        }
+                    }
+                    Err(e) => {
+                        if let InlineTreeAction::CreateNote { error, .. } = &mut self.inline_action
+                        {
+                            *error = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+            InlineTreeAction::CreateFolder { parent, input, .. } => {
+                let raw_name = input.text.trim().to_string();
+                let parent_clone = parent.clone();
+                let created = match &self.vault {
+                    Some(v) => v.create_folder(parent_clone.as_deref(), &raw_name),
+                    None => return,
+                };
+                match created {
+                    Ok(loc) => {
+                        if let Some(p) = &parent_clone {
+                            self.expanded_folders.insert(p.clone());
+                        }
+                        self.expanded_folders.insert(loc.relative_path.clone());
+                        self.inline_action = InlineTreeAction::None;
+                        self.refresh_tree();
+                        self.focused_tree_path = Some(loc.relative_path.clone());
+                        self.error = None;
+                        if let Some(tx) = tx_opt {
+                            tx.focus_when_shown(format!("tree-row-{}", loc.relative_path), true);
+                        }
+                    }
+                    Err(e) => {
+                        if let InlineTreeAction::CreateFolder { error, .. } =
+                            &mut self.inline_action
+                        {
+                            *error = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+            InlineTreeAction::Rename {
+                target_path,
+                kind,
+                input,
+                ..
+            } => {
+                let old_path = target_path.clone();
+                let entry_kind = *kind;
+                let new_name = input.text.trim().to_string();
+
+                let affects_active = self
+                    .active_note
+                    .as_ref()
+                    .is_some_and(|n| path_affected(&n.relative_path, &old_path));
+                if affects_active && !self.flush_save(tx_opt.as_deref_mut()) {
+                    return;
+                }
+
+                let renamed = match &self.vault {
+                    Some(v) => v.rename_entry(&old_path, &new_name),
+                    None => return,
+                };
+                match renamed {
+                    Ok(loc) => {
+                        self.remap_paths_after_change(&old_path, &loc.relative_path, entry_kind);
+                        self.inline_action = InlineTreeAction::None;
+                        self.refresh_tree();
+                        self.focused_tree_path = Some(loc.relative_path.clone());
+                        self.loaded_images.clear();
+                        self.preload_active_images();
+                        self.error = None;
+                        if let Some(tx) = tx_opt {
+                            tx.focus_when_shown(format!("tree-row-{}", loc.relative_path), true);
+                        }
+                    }
+                    Err(e) => {
+                        if let InlineTreeAction::Rename { error, .. } = &mut self.inline_action {
+                            *error = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn open_move_modal(&mut self, target_path: &str) {
+        let Some(entry) = find_entry(&self.tree, target_path) else {
+            return;
+        };
+        let (kind, name) = match entry {
+            TreeEntry::Folder { name, .. } => (EntryKind::Folder, name.clone()),
+            TreeEntry::Note { name, .. } => (EntryKind::Note, name.clone()),
+        };
+        let destinations = self.valid_move_destinations(target_path, kind);
+        self.context_menu = None;
+        self.vault_switcher_open = false;
+        self.active_modal = ActiveModal::MoveEntry {
+            target_path: target_path.to_string(),
+            target_name: name,
+            destinations,
+            selected_index: 0,
+            error: None,
+        };
+    }
+
+    pub fn valid_move_destinations(
+        &self,
+        target_path: &str,
+        kind: EntryKind,
+    ) -> Vec<MoveDestination> {
+        let current_parent = parent_of(target_path);
+        let mut out = Vec::new();
+        if current_parent.is_some() {
+            out.push(MoveDestination {
+                folder_path: None,
+                label: "Vault root (/)".to_string(),
+            });
+        }
+        let mut folders = Vec::new();
+        collect_folder_paths(&self.tree, &mut folders);
+        let descendant_prefix = format!("{target_path}/");
+        for folder in folders {
+            if current_parent.as_deref() == Some(folder.as_str()) {
+                continue;
+            }
+            if folder == target_path {
+                continue;
+            }
+            if kind == EntryKind::Folder && folder.starts_with(&descendant_prefix) {
+                continue;
+            }
+            out.push(MoveDestination {
+                label: format!("{folder}/"),
+                folder_path: Some(folder),
+            });
+        }
+        out
+    }
+
+    pub fn confirm_move(&mut self, tx: Option<&mut Tx>) {
+        let (target_path, dest_folder) = match &self.active_modal {
+            ActiveModal::MoveEntry {
+                target_path,
+                destinations,
+                selected_index,
+                ..
+            } => {
+                let Some(dest) = destinations.get(*selected_index) else {
+                    return;
+                };
+                (target_path.clone(), dest.folder_path.clone())
+            }
+            _ => return,
+        };
+
+        let affects_active = self
+            .active_note
+            .as_ref()
+            .is_some_and(|n| path_affected(&n.relative_path, &target_path));
+        if affects_active && !self.flush_save(tx) {
+            return;
+        }
+
+        let moved = match &self.vault {
+            Some(v) => v.move_entry(&target_path, dest_folder.as_deref()),
+            None => return,
+        };
+        match moved {
+            Ok(loc) => {
+                self.remap_paths_after_change(&target_path, &loc.relative_path, loc.kind);
+                if let Some(dest) = &dest_folder {
+                    self.expanded_folders.insert(dest.clone());
+                }
+                self.active_modal = ActiveModal::None;
+                self.refresh_tree();
+                self.focused_tree_path = Some(loc.relative_path);
+                self.loaded_images.clear();
+                self.preload_active_images();
+                self.error = None;
+            }
+            Err(e) => {
+                if let ActiveModal::MoveEntry { error, .. } = &mut self.active_modal {
+                    *error = Some(e.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn open_delete_modal(&mut self, target_path: &str) {
+        let Some(entry) = find_entry(&self.tree, target_path) else {
+            return;
+        };
+        let (kind, name, descendant_count) = match entry {
+            TreeEntry::Folder { name, children, .. } => (
+                EntryKind::Folder,
+                name.clone(),
+                count_all_children(children),
+            ),
+            TreeEntry::Note { name, .. } => (EntryKind::Note, name.clone(), 0),
+        };
+        self.context_menu = None;
+        self.vault_switcher_open = false;
+        self.active_modal = ActiveModal::DeleteConfirm {
+            target_path: target_path.to_string(),
+            target_name: name,
+            kind,
+            descendant_count,
+            trash_unavailable: false,
+            error: None,
+        };
+    }
+
+    pub fn confirm_delete(&mut self, permanent: bool, tx: Option<&mut Tx>) {
+        let target_path = match &self.active_modal {
+            ActiveModal::DeleteConfirm { target_path, .. } => target_path.clone(),
+            _ => return,
+        };
+        let res = match &self.vault {
+            Some(v) => {
+                v.delete_entry_with_trash(&target_path, permanent, self.trash_provider.as_ref())
+            }
+            None => return,
+        };
+        match res {
+            Ok(()) => {
+                let affects_active = self
+                    .active_note
+                    .as_ref()
+                    .is_some_and(|n| path_affected(&n.relative_path, &target_path));
+                if affects_active {
+                    self.active_note = None;
+                    self.editor = new_note_editor("");
+                    self.editor_mode = EditorMode::Source;
+                    self.save_status = SaveStatus::Saved;
+                    self.autosave_due_at = None;
+                    if let Some(tx) = tx {
+                        tx.cancel_wake(AUTOSAVE_WAKE);
+                    }
+                    self.loaded_images.clear();
+                }
+                self.expanded_folders
+                    .retain(|p| !path_affected(p, &target_path));
+                self.active_modal = ActiveModal::None;
+                self.refresh_tree();
+                self.error = None;
+            }
+            Err(CoreError::TrashUnavailable(msg)) if !permanent => {
+                if let ActiveModal::DeleteConfirm {
+                    trash_unavailable,
+                    error,
+                    ..
+                } = &mut self.active_modal
+                {
+                    *trash_unavailable = true;
+                    *error = Some(msg);
+                }
+            }
+            Err(e) => {
+                if let ActiveModal::DeleteConfirm { error, .. } = &mut self.active_modal {
+                    *error = Some(e.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn open_vault_settings(&mut self) {
+        if self.vault.is_none() {
+            return;
+        }
+        let mut input = TextEdit::new(&self.vault_config.attachments_folder);
+        input.set_selection(input.text.len(), input.text.len());
+        self.context_menu = None;
+        self.vault_switcher_open = false;
+        self.active_modal = ActiveModal::VaultSettings {
+            attachments_input: Box::new(input),
+            error: None,
+        };
+    }
+
+    pub fn save_vault_settings(&mut self) {
+        let raw_folder = match &self.active_modal {
+            ActiveModal::VaultSettings {
+                attachments_input, ..
+            } => attachments_input.text.clone(),
+            _ => return,
+        };
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        match vault.update_attachments_folder(&raw_folder) {
+            Ok(updated) => {
+                self.vault_config = updated;
+                self.active_modal = ActiveModal::None;
+                self.refresh_tree();
+                self.error = None;
+            }
+            Err(e) => {
+                if let ActiveModal::VaultSettings { error, .. } = &mut self.active_modal {
+                    *error = Some(e.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn open_shortcuts_help(&mut self) {
+        self.context_menu = None;
+        self.vault_switcher_open = false;
+        self.active_modal = ActiveModal::ShortcutsHelp;
+    }
+
+    pub fn attach_paths(&mut self, paths: &[PathBuf], tx: Option<&mut Tx>) -> bool {
+        let (Some(vault), Some(note)) = (&self.vault, &self.active_note) else {
+            self.set_error("Open a Vault and Note before attaching files.", false);
+            return false;
+        };
+        let note_path = note.relative_path.clone();
+        let mut snippets = Vec::new();
+        for path in paths {
+            match vault.save_attachment_from_path(&note_path, path) {
+                Ok(saved) => snippets.push(saved.markdown),
+                Err(e) => {
+                    self.set_error(e.to_string(), false);
+                    return false;
+                }
+            }
+        }
+        if !snippets.is_empty() {
+            let insertion = snippets.join("\n");
+            self.editor.insert(&insertion);
+            self.save_status = SaveStatus::Unsaved;
+            let ok = self.flush_save(tx);
+            self.refresh_tree();
+            self.preload_active_images();
+            return ok;
+        }
+        true
+    }
+
+    pub fn attach_clipboard_image(
+        &mut self,
+        content: &ClipboardContent,
+        tx: Option<&mut Tx>,
+    ) -> bool {
+        let Some(img) = content.image() else {
+            return false;
+        };
+        let (Some(vault), Some(note)) = (&self.vault, &self.active_note) else {
+            return false;
+        };
+        let note_path = note.relative_path.clone();
+        match vault.save_attachment_bytes(&note_path, img.png(), None, Some("image/png")) {
+            Ok(saved) => {
+                self.editor.insert(&saved.markdown);
+                self.save_status = SaveStatus::Unsaved;
+                self.flush_save(tx);
+                self.refresh_tree();
+                self.preload_active_images();
+                true
+            }
+            Err(e) => {
+                self.set_error(e.to_string(), false);
+                false
+            }
+        }
+    }
+
+    pub fn preload_active_images(&mut self) {
+        let (Some(vault), Some(note)) = (&self.vault, &self.active_note) else {
+            return;
+        };
+        let Some(cache) = &self.image_cache else {
+            return;
+        };
+        for raw_src in extract_markdown_image_urls(&self.editor.text) {
+            if self.loaded_images.contains_key(&raw_src) {
+                continue;
+            }
+            if let Some(rel) = resolve_relative_vault_path(&note.relative_path, &raw_src) {
+                let full_path = vault.root().join(rel);
+                if let Ok(bytes) = fs::read(&full_path) {
+                    let img = cache.load(Arc::<[u8]>::from(bytes));
+                    self.loaded_images.insert(raw_src, img);
+                }
+            }
+        }
+    }
+
+    pub fn trigger_context_menu_action(&mut self, action: ContextMenuAction, tx: Option<&mut Tx>) {
+        let Some(menu) = self.context_menu.take() else {
+            return;
+        };
+        let target = menu.target_path;
+        match action {
+            ContextMenuAction::NewNote => {
+                let parent = if menu.kind == EntryKind::Folder {
+                    Some(target)
+                } else {
+                    parent_of(&target)
+                };
+                self.start_create_note(parent, tx);
+            }
+            ContextMenuAction::NewFolder => {
+                let parent = if menu.kind == EntryKind::Folder {
+                    Some(target)
+                } else {
+                    parent_of(&target)
+                };
+                self.start_create_folder(parent, tx);
+            }
+            ContextMenuAction::Rename => self.start_rename(&target, tx),
+            ContextMenuAction::Move => self.open_move_modal(&target),
+            ContextMenuAction::Delete => self.open_delete_modal(&target),
+        }
+    }
+
+    pub fn set_error(&mut self, message: impl Into<String>, can_retry_save: bool) {
+        self.error = Some(AppError {
+            message: message.into(),
+            can_retry_save,
+        });
+    }
+
+    fn remap_paths_after_change(&mut self, old_path: &str, new_path: &str, _kind: EntryKind) {
+        if let Some(active) = self.active_note.as_mut() {
+            if active.relative_path == old_path {
+                active.relative_path = new_path.to_string();
+                active.name = file_name_of(new_path);
+            } else if let Some(rest) = active.relative_path.strip_prefix(&format!("{old_path}/")) {
+                active.relative_path = format!("{new_path}/{rest}");
+                active.name = file_name_of(&active.relative_path);
+            }
+        }
+
+        let mut new_expanded = HashSet::new();
+        for p in &self.expanded_folders {
+            if p == old_path {
+                new_expanded.insert(new_path.to_string());
+            } else if let Some(rest) = p.strip_prefix(&format!("{old_path}/")) {
+                new_expanded.insert(format!("{new_path}/{rest}"));
+            } else {
+                new_expanded.insert(p.clone());
+            }
+        }
+        self.expanded_folders = new_expanded;
+    }
+
+    pub fn dismiss_overlay(&mut self) -> bool {
+        if self.context_menu.is_some() {
+            self.context_menu = None;
+            return true;
+        }
+        if self.vault_switcher_open {
+            self.vault_switcher_open = false;
+            return true;
+        }
+        if !matches!(self.inline_action, InlineTreeAction::None) {
+            self.inline_action = InlineTreeAction::None;
+            return true;
+        }
+        if !matches!(self.active_modal, ActiveModal::None) {
+            self.active_modal = ActiveModal::None;
+            return true;
+        }
+        false
+    }
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn new_note_editor(initial: &str) -> TextEdit {
+    TextEdit::new(initial).with_return_inserts_newline(true)
+}
+
+pub fn parent_of(relative_path: &str) -> Option<String> {
+    relative_path
+        .rsplit_once('/')
+        .map(|(parent, _)| parent.to_string())
+        .filter(|p| !p.is_empty())
+}
+
+fn file_name_of(relative_path: &str) -> String {
+    relative_path
+        .rsplit_once('/')
+        .map_or(relative_path, |(_, name)| name)
+        .to_string()
+}
+
+fn path_affected(candidate: &str, target: &str) -> bool {
+    candidate == target
+        || candidate
+            .strip_prefix(target)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+pub fn find_entry<'a>(entries: &'a [TreeEntry], relative_path: &str) -> Option<&'a TreeEntry> {
+    for entry in entries {
+        match entry {
+            TreeEntry::Folder {
+                relative_path: p,
+                children,
+                ..
+            } => {
+                if p == relative_path {
+                    return Some(entry);
+                }
+                if let Some(found) = find_entry(children, relative_path) {
+                    return Some(found);
+                }
+            }
+            TreeEntry::Note {
+                relative_path: p, ..
+            } => {
+                if p == relative_path {
+                    return Some(entry);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_visible_rows(
+    entries: &[TreeEntry],
+    expanded: &HashSet<String>,
+    depth: usize,
+    parent: Option<&str>,
+    out: &mut Vec<VisibleTreeRow>,
+) {
+    for entry in entries {
+        match entry {
+            TreeEntry::Folder {
+                name,
+                relative_path,
+                children,
+            } => {
+                let is_expanded = expanded.contains(relative_path);
+                out.push(VisibleTreeRow {
+                    kind: EntryKind::Folder,
+                    name: name.clone(),
+                    relative_path: relative_path.clone(),
+                    depth,
+                    parent_path: parent.map(str::to_string),
+                    expanded: is_expanded,
+                    has_children: !children.is_empty(),
+                });
+                if is_expanded {
+                    collect_visible_rows(children, expanded, depth + 1, Some(relative_path), out);
+                }
+            }
+            TreeEntry::Note {
+                name,
+                relative_path,
+            } => {
+                out.push(VisibleTreeRow {
+                    kind: EntryKind::Note,
+                    name: name.clone(),
+                    relative_path: relative_path.clone(),
+                    depth,
+                    parent_path: parent.map(str::to_string),
+                    expanded: false,
+                    has_children: false,
+                });
+            }
+        }
+    }
+}
+
+fn collect_folder_paths(entries: &[TreeEntry], out: &mut Vec<String>) {
+    for entry in entries {
+        if let TreeEntry::Folder {
+            relative_path,
+            children,
+            ..
+        } = entry
+        {
+            out.push(relative_path.clone());
+            collect_folder_paths(children, out);
+        }
+    }
+}
+
+fn count_all_children(entries: &[TreeEntry]) -> usize {
+    let mut total = 0;
+    for entry in entries {
+        total += 1;
+        if let TreeEntry::Folder { children, .. } = entry {
+            total += count_all_children(children);
+        }
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    struct FailingTrashProvider;
+
+    impl TrashProvider for FailingTrashProvider {
+        fn trash_path(&self, _path: &Path) -> Result<(), CoreError> {
+            Err(CoreError::TrashUnavailable(
+                "OS Trash is unavailable in this environment".to_string(),
+            ))
+        }
+    }
+
+    fn make_test_state(tmp: &TempDir, trash: Box<dyn TrashProvider>) -> AppState {
+        let cfg = tmp.path().join("config");
+        AppState::with_stores(
+            PreferencesStore::in_config_dir(&cfg),
+            recent_vaults_store(&cfg),
+            trash,
+            false,
+        )
+    }
+
+    #[test]
+    fn delete_falls_back_to_permanent_when_trash_unavailable() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_test_state(&tmp, Box::new(FailingTrashProvider));
+        assert!(state.create_vault(&vault_dir, None));
+
+        let note = state
+            .vault
+            .as_ref()
+            .unwrap()
+            .create_note("scratch")
+            .expect("create note");
+        state.refresh_tree();
+        assert!(state.select_note(&note.relative_path, None));
+
+        state.open_delete_modal(&note.relative_path);
+        state.confirm_delete(false, None);
+
+        match &state.active_modal {
+            ActiveModal::DeleteConfirm {
+                trash_unavailable,
+                error,
+                ..
+            } => {
+                assert!(*trash_unavailable);
+                assert!(error.is_some());
+            }
+            _ => panic!("expected DeleteConfirm modal to remain open"),
+        }
+        assert!(vault_dir.join(&note.relative_path).exists());
+
+        state.confirm_delete(true, None);
+        assert!(!vault_dir.join(&note.relative_path).exists());
+        assert!(matches!(state.active_modal, ActiveModal::None));
+        assert!(state.active_note.is_none());
+    }
+
+    #[test]
+    fn move_destinations_exclude_self_parent_and_descendants() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_test_state(&tmp, Box::new(OsTrashProvider));
+        assert!(state.create_vault(&vault_dir, None));
+
+        let v = state.vault.as_ref().unwrap();
+        v.create_folder(None, "work").expect("work");
+        v.create_folder(Some("work"), "specs").expect("work/specs");
+        v.create_folder(None, "archive").expect("archive");
+        state.refresh_tree();
+
+        let dests = state.valid_move_destinations("work", EntryKind::Folder);
+        let paths: Vec<_> = dests.iter().map(|d| d.folder_path.as_deref()).collect();
+        assert_eq!(paths, vec![Some("archive")]);
+
+        let spec_dests = state.valid_move_destinations("work/specs", EntryKind::Folder);
+        let spec_paths: Vec<_> = spec_dests
+            .iter()
+            .map(|d| d.folder_path.as_deref())
+            .collect();
+        assert_eq!(spec_paths, vec![None, Some("archive")]);
+    }
+
+    #[test]
+    fn save_error_sets_retry_banner_and_blocks_note_switch() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_test_state(&tmp, Box::new(OsTrashProvider));
+        assert!(state.create_vault(&vault_dir, None));
+
+        let v = state.vault.as_ref().unwrap();
+        let a = v.create_note("alpha").expect("alpha");
+        let b = v.create_note("beta").expect("beta");
+        state.refresh_tree();
+        assert!(state.select_note(&a.relative_path, None));
+
+        // Corrupt the target path by replacing alpha.md with a directory so write_note fails.
+        let alpha_path = vault_dir.join(&a.relative_path);
+        fs::remove_file(&alpha_path).expect("remove alpha file");
+        fs::create_dir(&alpha_path).expect("replace alpha with dir");
+
+        state.editor.insert("Unsaved draft");
+        state.save_status = SaveStatus::Unsaved;
+
+        assert!(!state.select_note(&b.relative_path, None));
+        assert_eq!(state.save_status, SaveStatus::Error);
+        assert!(state.error.as_ref().is_some_and(|e| e.can_retry_save));
+        assert_eq!(
+            state.active_note.as_ref().unwrap().relative_path,
+            a.relative_path
+        );
+
+        // Restore file and verify Retry succeeds.
+        fs::remove_dir(&alpha_path).expect("remove dir");
+        assert!(state.flush_save(None));
+        assert_eq!(state.save_status, SaveStatus::Saved);
+        assert!(state.error.is_none());
+        assert_eq!(fs::read_to_string(&alpha_path).unwrap(), "Unsaved draft");
+    }
+
+    #[test]
+    fn startup_recovers_gracefully_from_corrupted_preferences_and_missing_vault() {
+        let tmp = TempDir::new().expect("tempdir");
+        let cfg = tmp.path().join("config");
+        fs::create_dir_all(&cfg).expect("mkdir cfg");
+        fs::write(cfg.join("preferences.json"), "not-json").expect("corrupt prefs");
+        let recent = recent_vaults_store(&cfg);
+        let missing_dir = tmp.path().join("missing-vault");
+        fs::create_dir_all(&missing_dir).expect("mkdir temp");
+        recent.record_open(&missing_dir).expect("record missing");
+        fs::remove_dir_all(&missing_dir).expect("delete temp");
+
+        let state = AppState::with_stores(
+            PreferencesStore::in_config_dir(&cfg),
+            recent,
+            Box::new(OsTrashProvider),
+            true,
+        );
+        assert!(state.vault.is_none());
+        assert_eq!(state.theme_preference(), ThemePreference::System);
+        assert_eq!(state.recent_vaults.len(), 1);
+        assert!(!state.recent_vaults[0].exists);
+    }
+}

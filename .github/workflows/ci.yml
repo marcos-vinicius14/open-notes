@@ -12,40 +12,27 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  web:
-    name: Web (format, lint, typecheck, test)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Verify web workspace
-        run: pnpm verify:web
-
   rust:
     name: Rust (fmt, clippy, test)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Tauri Linux system dependencies
+      - name: Install Rune Linux system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            libssl-dev
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libdbus-1-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libx11-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -53,53 +40,37 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
       - name: Verify Rust workspace
-        run: pnpm verify:rust
+        run: make verify
 
   e2e:
-    name: Desktop E2E (tauri-driver + WebdriverIO)
+    name: Desktop E2E (Rune headless llvmpipe)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Tauri and WebDriver Linux dependencies
+      - name: Install Rune and Mesa software rendering dependencies
         run: |
           sudo apt-get update
-          WEBKIT_DRIVER_PKG="webkitgtk-webdriver"
-          if ! apt-cache show "$WEBKIT_DRIVER_PKG" >/dev/null 2>&1; then
-            WEBKIT_DRIVER_PKG="webkit2gtk-driver"
-          fi
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            libssl-dev \
-            "$WEBKIT_DRIVER_PKG" \
-            xvfb
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libdbus-1-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libx11-dev \
+            mesa-vulkan-drivers \
+            libgl1-mesa-dri \
+            libegl1
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install tauri-driver
-        run: cargo install tauri-driver --locked
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Run Desktop E2E suite
-        run: pnpm test:e2e
+      - name: Run native Rune headless E2E suites
+        run: make test-e2e
