@@ -36,6 +36,7 @@ fn main() {
 
     App::new(spec)
         .color_scheme(initial_scheme)
+        .on_key_capture(open_notes_desktop::shortcuts::handle_key_preview)
         .on_close_request(|s, tx| {
             s.flush_save(Some(tx));
             CloseResponse::Close

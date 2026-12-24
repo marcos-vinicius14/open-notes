@@ -5,7 +5,42 @@ use crate::state::{parent_of, ActiveModal, AppState, EditorMode, InlineTreeActio
 
 pub fn handle_key_preview(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(ev.key, Key::Escape) {
-        return s.dismiss_overlay();
+        return s.dismiss_overlay_with_focus(Some(tx));
+    }
+
+    if ev.is_command('k') && s.vault.is_some() {
+        s.toggle_quick_switcher(Some(tx));
+        return true;
+    }
+
+    if ev.is_command('p') {
+        s.toggle_command_palette(Some(tx));
+        return true;
+    }
+
+    if matches!(
+        s.active_modal,
+        ActiveModal::QuickSwitcher { .. } | ActiveModal::CommandPalette { .. }
+    ) {
+        match &ev.key {
+            Key::Down => {
+                s.move_overlay_selection(1);
+                return true;
+            }
+            Key::Up => {
+                s.move_overlay_selection(-1);
+                return true;
+            }
+            Key::Enter => {
+                if matches!(s.active_modal, ActiveModal::QuickSwitcher { .. }) {
+                    s.confirm_quick_switcher(Some(tx));
+                } else {
+                    s.confirm_command_palette(tx);
+                }
+                return true;
+            }
+            _ => {}
+        }
     }
 
     if ev.is_command('s') {

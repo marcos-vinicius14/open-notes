@@ -1,10 +1,43 @@
 use open_notes_core::vault::EntryKind;
-use rune::{col, el, row, text, text_input, Cursor, El, ScrollSpec};
+use rune::{col, el, row, text, text_input, Cursor, El, ScrollSpec, Tx};
 use rune_kit::Kit;
 
 use crate::state::{ActiveModal, AppState};
 use crate::theme::CajueiroPalette;
 use crate::ui::widgets::{button, danger_button, modal_overlay};
+
+fn overlay_option_style(
+    el: El,
+    key: String,
+    label: String,
+    selected: bool,
+    pal: &CajueiroPalette,
+) -> El {
+    el.key(key)
+        .role("option")
+        .label(label)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, pal.accent)
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .radius(6.0)
+        .fill(if selected {
+            pal.accent_subtle
+        } else {
+            pal.bg_app
+        })
+        .border(
+            1.0,
+            if selected {
+                pal.accent
+            } else {
+                pal.border_subtle
+            },
+        )
+        .hover(pal.bg_hover)
+        .cursor(Cursor::Pointer)
+}
 
 pub fn render_active_modal(s: &AppState, pal: &CajueiroPalette, kit: &Kit) -> Option<El> {
     match &s.active_modal {
@@ -374,6 +407,8 @@ pub fn render_active_modal(s: &AppState, pal: &CajueiroPalette, kit: &Kit) -> Op
                 .child(section(
                     "Global & Editor",
                     &[
+                        ("Ctrl/Cmd + K", "Open Quick Switcher"),
+                        ("Ctrl/Cmd + P", "Open Command Palette"),
                         ("Ctrl/Cmd + N", "New Note at Vault root"),
                         ("Ctrl/Cmd + S", "Save active Note now"),
                         ("Ctrl/Cmd + E", "Toggle Source / Preview"),
@@ -396,6 +431,211 @@ pub fn render_active_modal(s: &AppState, pal: &CajueiroPalette, kit: &Kit) -> Op
                 )));
 
             Some(modal_overlay("modal-shortcuts-help", pal, card))
+        }
+        ActiveModal::QuickSwitcher {
+            query,
+            results,
+            selected_index,
+        } => {
+            let mut list = col().gap(4.0).w_full();
+            if let Some(err) = &s.index_error {
+                list = list.child(
+                    text(err.clone())
+                        .key("quick-switcher-error")
+                        .role("alert")
+                        .font(kit.ty.small)
+                        .color(pal.text_error),
+                );
+            } else if results.is_empty() {
+                list = list.child(
+                    text("No matching notes found")
+                        .key("quick-switcher-empty")
+                        .font(kit.ty.small)
+                        .color(pal.text_muted),
+                );
+            } else {
+                for (idx, res) in results.iter().enumerate() {
+                    let selected = idx == *selected_index;
+                    let rel_path = res.relative_path.clone();
+                    let mut item_col = col().gap(2.0).w_full().child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .center_y()
+                            .child(
+                                text(res.title.clone())
+                                    .font(kit.ty.ui_medium)
+                                    .color(pal.text_primary),
+                            )
+                            .child(el().grow(1.0))
+                            .child(
+                                text(res.relative_path.clone())
+                                    .font(kit.ty.mono)
+                                    .color(pal.text_muted),
+                            ),
+                    );
+                    if !res.snippet.is_empty() {
+                        item_col = item_col.child(
+                            text(res.snippet.clone())
+                                .font(kit.ty.small)
+                                .color(pal.text_secondary),
+                        );
+                    }
+                    list = list.child(
+                        overlay_option_style(
+                            el().child(item_col),
+                            format!("quick-switcher-row-{}", res.relative_path),
+                            res.relative_path.clone(),
+                            selected,
+                            pal,
+                        )
+                        .on_press(
+                            move |state: &mut AppState, tx: &mut Tx| {
+                                state.open_quick_switcher_entry(&rel_path, Some(tx));
+                            },
+                        ),
+                    );
+                }
+            }
+
+            let card = col()
+                .gap(12.0)
+                .w_full()
+                .child(
+                    text("Quick Switcher")
+                        .font(kit.ty.body_medium)
+                        .color(pal.text_primary),
+                )
+                .child(
+                    text_input(query, kit.ty.body)
+                        .key("input-quick-switcher")
+                        .label("Search notes")
+                        .placeholder("Search notes by title, path, or content…", pal.text_muted)
+                        .single_line()
+                        .w_full()
+                        .px(10.0)
+                        .py(8.0)
+                        .radius(6.0)
+                        .fill(pal.bg_app)
+                        .border(1.0, pal.border_strong)
+                        .color(pal.text_primary)
+                        .caret(pal.accent, kit.selection())
+                        .on_edit_opt(|state: &mut AppState| match &mut state.active_modal {
+                            ActiveModal::QuickSwitcher { query, .. } => Some(query.as_mut()),
+                            _ => None,
+                        })
+                        .on_input_change(|state: &mut AppState, _| {
+                            state.update_quick_switcher_query();
+                        })
+                        .on_submit(|state: &mut AppState, tx| {
+                            state.confirm_quick_switcher(Some(tx));
+                        }),
+                )
+                .child(
+                    col()
+                        .max_h(320.0)
+                        .w_full()
+                        .scroll(ScrollSpec::default())
+                        .child(list),
+                );
+
+            Some(modal_overlay("modal-quick-switcher", pal, card))
+        }
+        ActiveModal::CommandPalette {
+            query,
+            selected_index,
+        } => {
+            let commands = s.filtered_palette_commands(&query.text);
+            let mut list = col().gap(4.0).w_full();
+            if commands.is_empty() {
+                list = list.child(
+                    text("No matching commands")
+                        .key("palette-empty")
+                        .font(kit.ty.small)
+                        .color(pal.text_muted),
+                );
+            } else {
+                for (idx, def) in commands.iter().enumerate() {
+                    let selected = idx == *selected_index;
+                    let command = def.command;
+                    let mut inner = row().w_full().gap(8.0).center_y().child(
+                        text(def.label)
+                            .font(kit.ty.ui_medium)
+                            .color(pal.text_primary)
+                            .grow(1.0),
+                    );
+                    if let Some(hint) = def.shortcut_hint {
+                        inner = inner.child(
+                            el().px(6.0)
+                                .py(2.0)
+                                .radius(4.0)
+                                .fill(pal.bg_code)
+                                .child(text(hint).font(kit.ty.mono).color(pal.text_code)),
+                        );
+                    }
+                    list = list.child(
+                        overlay_option_style(
+                            el().child(inner),
+                            format!("palette-cmd-{}", def.id),
+                            def.label.to_string(),
+                            selected,
+                            pal,
+                        )
+                        .on_press(
+                            move |state: &mut AppState, tx: &mut Tx| {
+                                state.execute_palette_command(command, tx);
+                            },
+                        ),
+                    );
+                }
+            }
+
+            let card = col()
+                .gap(12.0)
+                .w_full()
+                .child(
+                    text("Command Palette")
+                        .font(kit.ty.body_medium)
+                        .color(pal.text_primary),
+                )
+                .child(
+                    text_input(query, kit.ty.body)
+                        .key("input-command-palette")
+                        .label("Type a command")
+                        .placeholder("Type a command…", pal.text_muted)
+                        .single_line()
+                        .w_full()
+                        .px(10.0)
+                        .py(8.0)
+                        .radius(6.0)
+                        .fill(pal.bg_app)
+                        .border(1.0, pal.border_strong)
+                        .color(pal.text_primary)
+                        .caret(pal.accent, kit.selection())
+                        .on_edit_opt(|state: &mut AppState| match &mut state.active_modal {
+                            ActiveModal::CommandPalette { query, .. } => Some(query.as_mut()),
+                            _ => None,
+                        })
+                        .on_input_change(|state: &mut AppState, _| {
+                            if let ActiveModal::CommandPalette { selected_index, .. } =
+                                &mut state.active_modal
+                            {
+                                *selected_index = 0;
+                            }
+                        })
+                        .on_submit(|state: &mut AppState, tx| {
+                            state.confirm_command_palette(tx);
+                        }),
+                )
+                .child(
+                    col()
+                        .max_h(320.0)
+                        .w_full()
+                        .scroll(ScrollSpec::default())
+                        .child(list),
+                );
+
+            Some(modal_overlay("modal-command-palette", pal, card))
         }
     }
 }

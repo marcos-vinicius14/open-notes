@@ -66,3 +66,6 @@ required-features = ["tooling"]
 name = "e2e_attachments_and_settings"
 required-features = ["tooling"]
 
+[[test]]
+name = "e2e_search_and_palette"
+required-features = ["tooling"]

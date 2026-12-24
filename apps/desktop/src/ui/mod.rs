@@ -7,7 +7,6 @@ pub mod widgets;
 
 use rune::{el, row, Cx, El};
 
-use crate::shortcuts::handle_key_preview;
 use crate::state::AppState;
 use crate::theme::{build_theme, resolve_is_dark};
 
@@ -39,7 +38,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .key("root")
         .w_full()
         .h_full()
-        .on_key_preview(handle_key_preview)
         .on_drop_files(|state: &mut AppState, files, tx| {
             state.attach_paths(files, Some(tx));
         })
