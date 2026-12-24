@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use open_notes_core::error::CoreError;
 use open_notes_core::index::{SearchResult, VaultIndex};
@@ -12,11 +12,13 @@ use open_notes_core::vault::{EntryKind, TreeEntry, Vault, VaultConfig};
 use rune::{ClipboardContent, FileDialogOptions, Image, ImageCache, TextEdit, Tx, WakeKey, Waker};
 
 use crate::config::{
-    config_dir, recent_vaults_store, AppPreferences, PreferencesStore, ThemePreference,
+    config_dir, recent_vaults_store, AccentColor, AppFontFamily, AppPreferences, PreferencesStore,
+    ThemeId, ThemePreference, DEFAULT_FONT_SIZE, FONT_SIZE_PRESETS, MAX_INTERFACE_SCALE,
+    MIN_INTERFACE_SCALE,
 };
 use crate::markdown_utils::{
-    extract_markdown_image_urls, resolve_relative_vault_path, restore_line_endings, split_crlf,
-    toggle_task_checkbox,
+    apply_markdown_format, extract_markdown_image_urls, resolve_relative_vault_path,
+    restore_line_endings, split_crlf, toggle_task_checkbox, FormatAction,
 };
 
 pub const AUTOSAVE_WAKE: WakeKey = WakeKey::new(1);
@@ -133,7 +135,62 @@ pub const ALL_PALETTE_COMMANDS: &[PaletteCommandDef] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorMode {
     Source,
+    Split,
     Preview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Appearance,
+    Editor,
+    VaultsAndSync,
+    MarkdownAndKeybindings,
+    PluginsAndCore,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: &'static [SettingsTab] = &[
+        SettingsTab::General,
+        SettingsTab::Appearance,
+        SettingsTab::Editor,
+        SettingsTab::VaultsAndSync,
+        SettingsTab::MarkdownAndKeybindings,
+        SettingsTab::PluginsAndCore,
+        SettingsTab::About,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance & Themes",
+            Self::Editor => "Editor",
+            Self::VaultsAndSync => "Vaults & Sync",
+            Self::MarkdownAndKeybindings => "Markdown & Keybindings",
+            Self::PluginsAndCore => "Plugins & Core",
+            Self::About => "About",
+        }
+    }
+
+    pub fn key_slug(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Appearance => "appearance",
+            Self::Editor => "editor",
+            Self::VaultsAndSync => "vaults-sync",
+            Self::MarkdownAndKeybindings => "markdown-keybindings",
+            Self::PluginsAndCore => "plugins-core",
+            Self::About => "about",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsDropdown {
+    FontFamily,
+    FontSize,
+    InterfaceScale,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,10 +310,12 @@ pub enum ActiveModal {
         trash_unavailable: bool,
         error: Option<String>,
     },
-    VaultSettings {
+    Settings {
+        tab: SettingsTab,
         attachments_input: Box<TextEdit>,
         error: Option<String>,
     },
+    SyncComingSoon,
     ShortcutsHelp,
     QuickSwitcher {
         query: Box<TextEdit>,
@@ -290,7 +349,11 @@ pub struct AppState {
     pub save_status: SaveStatus,
     pub autosave_due_at: Option<f64>,
     pub sidebar_open: bool,
+    pub vault_files_expanded: bool,
     pub vault_switcher_open: bool,
+    pub theme_dropdown_open: bool,
+    pub settings_dropdown_open: Option<SettingsDropdown>,
+    pub last_saved_at: Option<Instant>,
     pub inline_action: InlineTreeAction,
     pub context_menu: Option<ContextMenuState>,
     pub active_modal: ActiveModal,
@@ -340,7 +403,11 @@ impl AppState {
             save_status: SaveStatus::Saved,
             autosave_due_at: None,
             sidebar_open: true,
+            vault_files_expanded: true,
             vault_switcher_open: false,
+            theme_dropdown_open: false,
+            settings_dropdown_open: None,
+            last_saved_at: None,
             inline_action: InlineTreeAction::None,
             context_menu: None,
             active_modal: ActiveModal::None,
@@ -383,10 +450,117 @@ impl AppState {
         self.preferences.theme
     }
 
+    pub fn zoom_factor(&self) -> f32 {
+        (self.preferences.interface_scale as f32 / 100.0).clamp(
+            MIN_INTERFACE_SCALE as f32 / 100.0,
+            MAX_INTERFACE_SCALE as f32 / 100.0,
+        )
+    }
+
+    pub fn format_save_status_label(&self) -> String {
+        match self.save_status {
+            SaveStatus::Saved => match self.last_saved_at {
+                None => "Saved".to_string(),
+                Some(ts) => {
+                    let secs = ts.elapsed().as_secs();
+                    if secs < 60 {
+                        "Saved · just now".to_string()
+                    } else if secs < 3600 {
+                        format!("Saved · {}m ago", secs / 60)
+                    } else {
+                        format!("Saved · {}h ago", secs / 3600)
+                    }
+                }
+            },
+            other => other.label().to_string(),
+        }
+    }
+
     pub fn set_theme_preference(&mut self, pref: ThemePreference, tx: &mut Tx) {
         self.preferences.theme = pref;
+        match pref {
+            ThemePreference::System => {
+                self.preferences.sync_theme_with_os = true;
+            }
+            ThemePreference::Light => {
+                self.preferences.sync_theme_with_os = false;
+                self.preferences.theme_id = ThemeId::OpenNotesDefault;
+            }
+            ThemePreference::Dark => {
+                self.preferences.sync_theme_with_os = false;
+                self.preferences.theme_id = ThemeId::OpenNotesDark;
+            }
+        }
         let _ = self.prefs_store.save(&self.preferences);
         tx.set_color_scheme(self.preferences.theme.to_color_scheme());
+    }
+
+    pub fn select_theme(&mut self, theme_id: ThemeId, tx: Option<&mut Tx>) {
+        self.preferences.theme_id = theme_id;
+        self.preferences.sync_theme_with_os = false;
+        self.preferences.sync_legacy_theme();
+        self.theme_dropdown_open = false;
+        let _ = self.prefs_store.save(&self.preferences);
+        if let Some(tx) = tx {
+            tx.set_color_scheme(self.preferences.theme.to_color_scheme());
+        }
+    }
+
+    pub fn set_sync_theme_with_os(&mut self, enabled: bool, tx: Option<&mut Tx>) {
+        self.preferences.sync_theme_with_os = enabled;
+        self.preferences.sync_legacy_theme();
+        let _ = self.prefs_store.save(&self.preferences);
+        if let Some(tx) = tx {
+            tx.set_color_scheme(self.preferences.theme.to_color_scheme());
+        }
+    }
+
+    pub fn set_accent_color(&mut self, accent: AccentColor) {
+        self.preferences.accent_color = accent;
+        let _ = self.prefs_store.save(&self.preferences);
+    }
+
+    pub fn set_font_family(&mut self, family: AppFontFamily) {
+        self.preferences.font_family = family;
+        self.settings_dropdown_open = None;
+        let _ = self.prefs_store.save(&self.preferences);
+    }
+
+    pub fn set_font_size(&mut self, size: u16) {
+        self.preferences.font_size = if FONT_SIZE_PRESETS.contains(&size) {
+            size
+        } else {
+            DEFAULT_FONT_SIZE
+        };
+        self.settings_dropdown_open = None;
+        let _ = self.prefs_store.save(&self.preferences);
+    }
+
+    pub fn set_interface_scale(&mut self, scale: u16) {
+        self.preferences.interface_scale = scale.clamp(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE);
+        self.settings_dropdown_open = None;
+        let _ = self.prefs_store.save(&self.preferences);
+    }
+
+    pub fn step_zoom(&mut self, delta: i16) {
+        let next = (self.preferences.interface_scale as i16 + delta)
+            .clamp(MIN_INTERFACE_SCALE as i16, MAX_INTERFACE_SCALE as i16)
+            as u16;
+        self.set_interface_scale(next);
+    }
+
+    pub fn set_show_breadcrumbs(&mut self, show: bool) {
+        self.preferences.show_breadcrumbs = show;
+        let _ = self.prefs_store.save(&self.preferences);
+    }
+
+    pub fn reset_appearance_defaults(&mut self, tx: Option<&mut Tx>) {
+        self.preferences.reset_appearance_defaults();
+        self.settings_dropdown_open = None;
+        let _ = self.prefs_store.save(&self.preferences);
+        if let Some(tx) = tx {
+            tx.set_color_scheme(self.preferences.theme.to_color_scheme());
+        }
     }
 
     pub fn cycle_theme(&mut self, tx: &mut Tx) {
@@ -459,7 +633,10 @@ impl AppState {
         self.editor_mode = EditorMode::Source;
         self.save_status = SaveStatus::Saved;
         self.autosave_due_at = None;
+        self.last_saved_at = None;
         self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
+        self.settings_dropdown_open = None;
         self.inline_action = InlineTreeAction::None;
         self.context_menu = None;
         self.active_modal = ActiveModal::None;
@@ -558,6 +735,8 @@ impl AppState {
                 self.editor_mode = EditorMode::Source;
                 self.save_status = SaveStatus::Saved;
                 self.autosave_due_at = None;
+                self.last_saved_at = Some(Instant::now());
+                self.theme_dropdown_open = false;
                 self.active_note = Some(ActiveNote {
                     relative_path: doc.relative_path.clone(),
                     name: doc.name,
@@ -629,6 +808,7 @@ impl AppState {
                 }
                 self.save_status = SaveStatus::Saved;
                 self.autosave_due_at = None;
+                self.last_saved_at = Some(Instant::now());
                 if let Some(tx) = tx {
                     tx.cancel_wake(AUTOSAVE_WAKE);
                 }
@@ -656,7 +836,7 @@ impl AppState {
             return;
         }
         self.editor_mode = match self.editor_mode {
-            EditorMode::Source => {
+            EditorMode::Source | EditorMode::Split => {
                 self.preload_active_images();
                 EditorMode::Preview
             }
@@ -669,8 +849,28 @@ impl AppState {
             return;
         }
         self.editor_mode = mode;
-        if mode == EditorMode::Preview {
+        if matches!(mode, EditorMode::Preview | EditorMode::Split) {
             self.preload_active_images();
+        }
+    }
+
+    pub fn apply_format_action(&mut self, action: FormatAction, tx: Option<&mut Tx>) {
+        if self.active_note.is_none() || self.editor_mode == EditorMode::Preview {
+            return;
+        }
+        let (updated, sel_start, sel_end) = apply_markdown_format(
+            &self.editor.text,
+            self.editor.anchor,
+            self.editor.focus,
+            action,
+        );
+        self.editor.replace_text_recorded(&updated);
+        self.editor.set_selection(sel_start, sel_end);
+        if let Some(tx) = tx {
+            self.on_editor_changed(tx);
+            tx.focus("note-editor", true);
+        } else {
+            self.save_status = SaveStatus::Unsaved;
         }
     }
 
@@ -690,6 +890,7 @@ impl AppState {
         self.sidebar_open = true;
         self.context_menu = None;
         self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
         self.inline_action = InlineTreeAction::CreateNote {
             parent,
             input: TextEdit::new(""),
@@ -704,6 +905,7 @@ impl AppState {
         self.sidebar_open = true;
         self.context_menu = None;
         self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
         self.inline_action = InlineTreeAction::CreateFolder {
             parent,
             input: TextEdit::new(""),
@@ -729,6 +931,7 @@ impl AppState {
         input.set_selection(0, input.text.len());
         self.context_menu = None;
         self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
         self.inline_action = InlineTreeAction::Rename {
             target_path: target_path.to_string(),
             kind,
@@ -766,6 +969,7 @@ impl AppState {
                         self.editor_mode = EditorMode::Source;
                         self.save_status = SaveStatus::Saved;
                         self.autosave_due_at = None;
+                        self.last_saved_at = Some(Instant::now());
                         self.active_note = Some(ActiveNote {
                             relative_path: doc.relative_path.clone(),
                             name: doc.name,
@@ -876,6 +1080,7 @@ impl AppState {
         let destinations = self.valid_move_destinations(target_path, kind);
         self.context_menu = None;
         self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
         self.active_modal = ActiveModal::MoveEntry {
             target_path: target_path.to_string(),
             target_name: name,
@@ -983,6 +1188,7 @@ impl AppState {
         };
         self.context_menu = None;
         self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
         self.active_modal = ActiveModal::DeleteConfirm {
             target_path: target_path.to_string(),
             target_name: name,
@@ -1018,6 +1224,7 @@ impl AppState {
                     self.editor_mode = EditorMode::Source;
                     self.save_status = SaveStatus::Saved;
                     self.autosave_due_at = None;
+                    self.last_saved_at = None;
                     if let Some(tx) = tx {
                         tx.cancel_wake(AUTOSAVE_WAKE);
                     }
@@ -1053,23 +1260,43 @@ impl AppState {
         }
     }
 
-    pub fn open_vault_settings(&mut self) {
-        if self.vault.is_none() {
-            return;
-        }
-        let mut input = TextEdit::new(&self.vault_config.attachments_folder);
+    pub fn open_settings(&mut self, tab: SettingsTab) {
+        let initial_attachments = if self.vault.is_some() {
+            self.vault_config.attachments_folder.clone()
+        } else {
+            String::new()
+        };
+        let mut input = TextEdit::new(&initial_attachments);
         input.set_selection(input.text.len(), input.text.len());
         self.context_menu = None;
         self.vault_switcher_open = false;
-        self.active_modal = ActiveModal::VaultSettings {
+        self.theme_dropdown_open = false;
+        self.settings_dropdown_open = None;
+        self.active_modal = ActiveModal::Settings {
+            tab,
             attachments_input: Box::new(input),
             error: None,
         };
     }
 
+    pub fn open_vault_settings(&mut self) {
+        if self.vault.is_none() {
+            return;
+        }
+        self.open_settings(SettingsTab::VaultsAndSync);
+    }
+
+    pub fn open_sync_notice(&mut self) {
+        self.context_menu = None;
+        self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
+        self.settings_dropdown_open = None;
+        self.active_modal = ActiveModal::SyncComingSoon;
+    }
+
     pub fn save_vault_settings(&mut self) {
         let raw_folder = match &self.active_modal {
-            ActiveModal::VaultSettings {
+            ActiveModal::Settings {
                 attachments_input, ..
             } => attachments_input.text.clone(),
             _ => return,
@@ -1081,12 +1308,13 @@ impl AppState {
             Ok(updated) => {
                 self.vault_config = updated;
                 self.active_modal = ActiveModal::None;
+                self.settings_dropdown_open = None;
                 self.refresh_tree();
                 self.index_scan();
                 self.error = None;
             }
             Err(e) => {
-                if let ActiveModal::VaultSettings { error, .. } = &mut self.active_modal {
+                if let ActiveModal::Settings { error, .. } = &mut self.active_modal {
                     *error = Some(e.to_string());
                 }
             }
@@ -1096,6 +1324,7 @@ impl AppState {
     pub fn open_shortcuts_help(&mut self) {
         self.context_menu = None;
         self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
         self.active_modal = ActiveModal::ShortcutsHelp;
     }
 
@@ -1193,6 +1422,7 @@ impl AppState {
         }
         self.context_menu = None;
         self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
         self.inline_action = InlineTreeAction::None;
         let results = self.search_index_query("");
         self.active_modal = ActiveModal::QuickSwitcher {
@@ -1277,6 +1507,7 @@ impl AppState {
     pub fn open_command_palette(&mut self, tx: Option<&mut Tx>) {
         self.context_menu = None;
         self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
         self.inline_action = InlineTreeAction::None;
         self.active_modal = ActiveModal::CommandPalette {
             query: Box::new(TextEdit::new("")),
@@ -1543,6 +1774,14 @@ impl AppState {
             self.context_menu = None;
             return true;
         }
+        if self.theme_dropdown_open {
+            self.theme_dropdown_open = false;
+            return true;
+        }
+        if self.settings_dropdown_open.is_some() {
+            self.settings_dropdown_open = None;
+            return true;
+        }
         if self.vault_switcher_open {
             self.vault_switcher_open = false;
             return true;
@@ -1557,9 +1796,12 @@ impl AppState {
         );
         if !matches!(self.active_modal, ActiveModal::None) {
             self.active_modal = ActiveModal::None;
+            self.settings_dropdown_open = None;
             if restore_editor {
                 if let Some(tx) = tx {
-                    if self.active_note.is_some() && self.editor_mode == EditorMode::Source {
+                    if self.active_note.is_some()
+                        && matches!(self.editor_mode, EditorMode::Source | EditorMode::Split)
+                    {
                         tx.focus("note-editor", true);
                     } else {
                         tx.focus("root", true);
@@ -1848,5 +2090,134 @@ mod tests {
         assert_eq!(state.theme_preference(), ThemePreference::System);
         assert_eq!(state.recent_vaults.len(), 1);
         assert!(!state.recent_vaults[0].exists);
+    }
+
+    #[test]
+    fn manual_theme_and_reset_defaults_preserve_vault_config_and_recent_vaults() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_test_state(&tmp, Box::new(OsTrashProvider));
+        assert!(state.create_vault(&vault_dir, None));
+
+        // Save custom attachments folder in Vaults & Sync tab
+        state.open_settings(SettingsTab::VaultsAndSync);
+        if let ActiveModal::Settings {
+            tab,
+            attachments_input,
+            ..
+        } = &mut state.active_modal
+        {
+            assert_eq!(*tab, SettingsTab::VaultsAndSync);
+            attachments_input.replace_text_recorded("assets/media");
+        } else {
+            panic!("expected Settings modal");
+        }
+        state.save_vault_settings();
+        assert_eq!(state.vault_config.attachments_folder, "assets/media");
+
+        // Customize appearance prefs manually
+        state.select_theme(ThemeId::ForestSage, None);
+        assert!(!state.preferences.sync_theme_with_os);
+        assert_eq!(state.preferences.theme_id, ThemeId::ForestSage);
+        state.set_accent_color(AccentColor::SlateBlue);
+        state.set_font_family(AppFontFamily::SystemMono);
+        state.set_font_size(16);
+        state.step_zoom(10);
+        assert_eq!(state.preferences.interface_scale, 110);
+        state.step_zoom(100);
+        assert_eq!(state.preferences.interface_scale, MAX_INTERFACE_SCALE);
+        state.step_zoom(-200);
+        assert_eq!(state.preferences.interface_scale, MIN_INTERFACE_SCALE);
+        state.set_show_breadcrumbs(false);
+
+        // Reset appearance defaults must NOT touch Vault attachments folder or recent Vaults
+        state.reset_appearance_defaults(None);
+        assert!(state.preferences.sync_theme_with_os);
+        assert_eq!(state.preferences.theme_id, ThemeId::OpenNotesDefault);
+        assert_eq!(state.preferences.accent_color, AccentColor::Terracotta);
+        assert_eq!(state.preferences.font_family, AppFontFamily::Inter);
+        assert_eq!(state.preferences.font_size, 14);
+        assert_eq!(state.preferences.interface_scale, 100);
+        assert!(state.preferences.show_breadcrumbs);
+        assert_eq!(state.vault_config.attachments_folder, "assets/media");
+        assert_eq!(state.recent_vaults.len(), 1);
+    }
+
+    #[test]
+    fn sync_notice_and_relative_save_label_work() {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut state = make_test_state(&tmp, Box::new(OsTrashProvider));
+        state.open_sync_notice();
+        assert!(matches!(state.active_modal, ActiveModal::SyncComingSoon));
+        assert!(state.dismiss_overlay_with_focus(None));
+        assert!(matches!(state.active_modal, ActiveModal::None));
+
+        state.save_status = SaveStatus::Saved;
+        state.last_saved_at = Some(Instant::now());
+        assert_eq!(state.format_save_status_label(), "Saved · just now");
+        state.last_saved_at = Some(Instant::now() - Duration::from_secs(125));
+        assert_eq!(state.format_save_status_label(), "Saved · 2m ago");
+        state.save_status = SaveStatus::Unsaved;
+        assert_eq!(state.format_save_status_label(), "Unsaved");
+    }
+
+    #[test]
+    fn toggle_editor_mode_switches_split_and_source_to_preview() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_test_state(&tmp, Box::new(OsTrashProvider));
+        assert!(state.create_vault(&vault_dir, None));
+        let note = state
+            .vault
+            .as_ref()
+            .unwrap()
+            .create_note("demo")
+            .expect("create note");
+        state.refresh_tree();
+        assert!(state.select_note(&note.relative_path, None));
+
+        state.set_editor_mode(EditorMode::Split);
+        assert_eq!(state.editor_mode, EditorMode::Split);
+        state.toggle_editor_mode();
+        assert_eq!(state.editor_mode, EditorMode::Preview);
+        state.toggle_editor_mode();
+        assert_eq!(state.editor_mode, EditorMode::Source);
+    }
+
+    #[test]
+    fn apply_format_action_mutates_editor_and_persists_on_save() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_test_state(&tmp, Box::new(OsTrashProvider));
+        assert!(state.create_vault(&vault_dir, None));
+        let note = state
+            .vault
+            .as_ref()
+            .unwrap()
+            .create_note("fmt")
+            .expect("create note");
+        state
+            .vault
+            .as_ref()
+            .unwrap()
+            .write_note(&note.relative_path, "# Plain\n\nNo tags here.\n")
+            .expect("seed");
+        state.refresh_tree();
+        assert!(state.select_note(&note.relative_path, None));
+        state.apply_format_action(FormatAction::Bold, None);
+        assert!(
+            state.editor.text.contains("**bold**"),
+            "got: {:?}",
+            state.editor.text
+        );
+        state.apply_format_action(FormatAction::Checklist, None);
+        assert!(
+            state.editor.text.contains("- [ ] "),
+            "got: {:?}",
+            state.editor.text
+        );
+        assert!(state.flush_save(None));
+        let saved = fs::read_to_string(vault_dir.join(&note.relative_path)).expect("read");
+        assert!(saved.contains("**bold**") && saved.contains("- [ ] "));
     }
 }
