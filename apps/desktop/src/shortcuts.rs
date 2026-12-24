@@ -3,6 +3,30 @@ use rune::{Key, KeyEvent, Tx};
 
 use crate::state::{parent_of, ActiveModal, AppState, EditorMode, InlineTreeAction};
 
+pub const FILE_TREE_SHORTCUTS: &[(&str, &str)] = &[
+    ("j / Down", "Focus next entry"),
+    ("k / Up", "Focus previous entry"),
+    ("l / Right", "Expand folder or enter first child"),
+    ("h / Left", "Collapse folder or jump to parent"),
+    ("o / Enter / Space", "Open Note or toggle folder"),
+    ("a / A", "New Note / New Folder in target"),
+    ("r", "Rename focused entry"),
+    ("m", "Move focused entry"),
+    ("d", "Delete focused entry"),
+];
+
+pub const GLOBAL_SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl/Cmd + K", "Open Quick Switcher"),
+    ("Ctrl/Cmd + P", "Open Command Palette"),
+    ("Ctrl/Cmd + N", "New Note at Vault root"),
+    ("Ctrl/Cmd + S", "Save active Note now"),
+    ("Ctrl/Cmd + E", "Toggle Source / Preview"),
+    ("Ctrl/Cmd + \\", "Toggle sidebar"),
+    ("Ctrl/Cmd + V", "Paste clipboard image Attachment"),
+    ("?", "Open Keyboard Shortcuts"),
+    ("Escape", "Close modal, menu, or inline input"),
+];
+
 pub fn handle_key_preview(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(ev.key, Key::Escape) {
         return s.dismiss_overlay_with_focus(Some(tx));
@@ -66,7 +90,7 @@ pub fn handle_key_preview(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
 
     if ev.is_command('v')
         && s.active_note.is_some()
-        && s.editor_mode == EditorMode::Source
+        && matches!(s.editor_mode, EditorMode::Source | EditorMode::Split)
         && matches!(s.active_modal, ActiveModal::None)
     {
         tx.read_clipboard(|state: &mut AppState, content, tx| {
@@ -115,6 +139,8 @@ pub fn handle_key_preview(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
     // Never intercept typing when a modal or inline input is open, or when a text field is focused.
     if !matches!(s.active_modal, ActiveModal::None)
         || !matches!(s.inline_action, InlineTreeAction::None)
+        || s.theme_dropdown_open
+        || s.vault_switcher_open
         || tx.text_focused()
     {
         return false;

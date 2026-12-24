@@ -31,7 +31,7 @@ fn main() {
     let spec = AppSpec::<AppState> {
         setup: Some(|s, waker| s.set_waker(waker)),
         poll: Some(|s, now_s, tx| s.poll(now_s, tx)),
-        ..AppSpec::new("Open Notes", (1024.0, 720.0), AppState::new, ui::view)
+        ..AppSpec::new("Open Notes", (1280.0, 800.0), AppState::new, ui::view)
     };
 
     App::new(spec)

@@ -10,10 +10,117 @@ use tempfile::NamedTempFile;
 pub const APP_CONFIG_DIR_NAME: &str = "open-notes";
 pub const RECENT_VAULTS_FILE: &str = "recent_vaults.json";
 pub const PREFERENCES_FILE: &str = "preferences.json";
+pub const DEFAULT_FONT_SIZE: u16 = 14;
+pub const FONT_SIZE_PRESETS: &[u16] = &[12, 14, 16, 18];
+pub const DEFAULT_INTERFACE_SCALE: u16 = 100;
+pub const MIN_INTERFACE_SCALE: u16 = 70;
+pub const MAX_INTERFACE_SCALE: u16 = 150;
+pub const INTERFACE_SCALE_PRESETS: &[u16] = &[90, 100, 115];
 const PREFERENCES_SCHEMA_VERSION: u32 = 1;
 
 fn default_schema_version() -> u32 {
     PREFERENCES_SCHEMA_VERSION
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_font_size() -> u16 {
+    DEFAULT_FONT_SIZE
+}
+
+fn default_interface_scale() -> u16 {
+    DEFAULT_INTERFACE_SCALE
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeId {
+    #[default]
+    OpenNotesDefault,
+    OpenNotesDark,
+    ForestSage,
+    NordicSlate,
+    MidnightInk,
+    SepiaPaper,
+}
+
+impl ThemeId {
+    pub fn key_slug(self) -> &'static str {
+        match self {
+            Self::OpenNotesDefault => "open-notes-default",
+            Self::OpenNotesDark => "open-notes-dark",
+            Self::ForestSage => "forest-sage",
+            Self::NordicSlate => "nordic-slate",
+            Self::MidnightInk => "midnight-ink",
+            Self::SepiaPaper => "sepia-paper",
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::OpenNotesDark | Self::MidnightInk)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccentColor {
+    #[default]
+    Terracotta,
+    AmberGold,
+    ForestGreen,
+    SlateBlue,
+    DeepRose,
+    MonospaceBlack,
+}
+
+impl AccentColor {
+    pub fn key_slug(self) -> &'static str {
+        match self {
+            Self::Terracotta => "terracotta",
+            Self::AmberGold => "amber-gold",
+            Self::ForestGreen => "forest-green",
+            Self::SlateBlue => "slate-blue",
+            Self::DeepRose => "deep-rose",
+            Self::MonospaceBlack => "monospace-black",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Terracotta => "Terracotta",
+            Self::AmberGold => "Amber Gold",
+            Self::ForestGreen => "Forest Green",
+            Self::SlateBlue => "Slate Blue",
+            Self::DeepRose => "Deep Rose",
+            Self::MonospaceBlack => "Monospace Black",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppFontFamily {
+    #[default]
+    Inter,
+    SystemMono,
+}
+
+impl AppFontFamily {
+    pub fn key_slug(self) -> &'static str {
+        match self {
+            Self::Inter => "inter",
+            Self::SystemMono => "system-mono",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inter => "Inter (System Sans)",
+            Self::SystemMono => "System Monospace",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +167,20 @@ pub struct AppPreferences {
     pub theme: ThemePreference,
     #[serde(default)]
     pub last_system_dark: Option<bool>,
+    #[serde(default)]
+    pub theme_id: ThemeId,
+    #[serde(default = "default_true")]
+    pub sync_theme_with_os: bool,
+    #[serde(default)]
+    pub accent_color: AccentColor,
+    #[serde(default)]
+    pub font_family: AppFontFamily,
+    #[serde(default = "default_font_size")]
+    pub font_size: u16,
+    #[serde(default = "default_interface_scale")]
+    pub interface_scale: u16,
+    #[serde(default = "default_true")]
+    pub show_breadcrumbs: bool,
 }
 
 impl Default for AppPreferences {
@@ -68,7 +189,61 @@ impl Default for AppPreferences {
             schema_version: PREFERENCES_SCHEMA_VERSION,
             theme: ThemePreference::System,
             last_system_dark: None,
+            theme_id: ThemeId::OpenNotesDefault,
+            sync_theme_with_os: true,
+            accent_color: AccentColor::Terracotta,
+            font_family: AppFontFamily::Inter,
+            font_size: DEFAULT_FONT_SIZE,
+            interface_scale: DEFAULT_INTERFACE_SCALE,
+            show_breadcrumbs: true,
         }
+    }
+}
+
+impl AppPreferences {
+    pub fn reset_appearance_defaults(&mut self) {
+        let last_system_dark = self.last_system_dark;
+        *self = Self {
+            last_system_dark,
+            ..Self::default()
+        };
+    }
+
+    pub fn sync_legacy_theme(&mut self) {
+        self.theme = if self.sync_theme_with_os {
+            ThemePreference::System
+        } else if self.theme_id.is_dark() {
+            ThemePreference::Dark
+        } else {
+            ThemePreference::Light
+        };
+    }
+
+    fn normalize_after_load(&mut self, has_theme_id: bool, has_sync_flag: bool) {
+        if !has_theme_id && !has_sync_flag {
+            match self.theme {
+                ThemePreference::Light => {
+                    self.theme_id = ThemeId::OpenNotesDefault;
+                    self.sync_theme_with_os = false;
+                }
+                ThemePreference::Dark => {
+                    self.theme_id = ThemeId::OpenNotesDark;
+                    self.sync_theme_with_os = false;
+                }
+                ThemePreference::System => {
+                    self.sync_theme_with_os = true;
+                }
+            }
+        } else if has_theme_id && !has_sync_flag {
+            self.sync_theme_with_os = false;
+            self.sync_legacy_theme();
+        }
+        if !FONT_SIZE_PRESETS.contains(&self.font_size) {
+            self.font_size = DEFAULT_FONT_SIZE;
+        }
+        self.interface_scale = self
+            .interface_scale
+            .clamp(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE);
     }
 }
 
@@ -137,7 +312,16 @@ impl PreferencesStore {
         let Ok(raw) = fs::read_to_string(&self.path) else {
             return AppPreferences::default();
         };
-        serde_json::from_str::<AppPreferences>(&raw).unwrap_or_default()
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return AppPreferences::default();
+        };
+        let has_theme_id = value.get("themeId").is_some();
+        let has_sync_flag = value.get("syncThemeWithOs").is_some();
+        let Ok(mut prefs) = serde_json::from_value::<AppPreferences>(value) else {
+            return AppPreferences::default();
+        };
+        prefs.normalize_after_load(has_theme_id, has_sync_flag);
+        prefs
     }
 
     pub fn save(&self, prefs: &AppPreferences) -> std::io::Result<()> {
@@ -177,6 +361,9 @@ mod tests {
             schema_version: 1,
             theme: ThemePreference::Dark,
             last_system_dark: Some(true),
+            theme_id: ThemeId::OpenNotesDark,
+            sync_theme_with_os: false,
+            ..AppPreferences::default()
         };
         store.save(&prefs).expect("save preferences");
         assert_eq!(store.load(), prefs);
@@ -194,5 +381,109 @@ mod tests {
         assert_eq!(ThemePreference::System.cycle(), ThemePreference::Light);
         assert_eq!(ThemePreference::Light.cycle(), ThemePreference::Dark);
         assert_eq!(ThemePreference::Dark.cycle(), ThemePreference::System);
+    }
+
+    #[test]
+    fn preferences_round_trip_extended_fields_and_reset_defaults() {
+        let tmp = TempDir::new().expect("tempdir");
+        let store = PreferencesStore::in_config_dir(tmp.path());
+
+        let prefs = AppPreferences {
+            schema_version: 1,
+            theme: ThemePreference::Dark,
+            last_system_dark: Some(true),
+            theme_id: ThemeId::MidnightInk,
+            sync_theme_with_os: false,
+            accent_color: AccentColor::SlateBlue,
+            font_family: AppFontFamily::SystemMono,
+            font_size: 16,
+            interface_scale: 115,
+            show_breadcrumbs: false,
+        };
+        store.save(&prefs).expect("save extended prefs");
+        let loaded = store.load();
+        assert_eq!(loaded, prefs);
+
+        let mut reset = loaded;
+        reset.reset_appearance_defaults();
+        assert_eq!(reset.theme_id, ThemeId::OpenNotesDefault);
+        assert!(reset.sync_theme_with_os);
+        assert_eq!(reset.accent_color, AccentColor::Terracotta);
+        assert_eq!(reset.font_family, AppFontFamily::Inter);
+        assert_eq!(reset.font_size, 14);
+        assert_eq!(reset.interface_scale, 100);
+        assert!(reset.show_breadcrumbs);
+        assert_eq!(reset.theme, ThemePreference::System);
+        assert_eq!(reset.last_system_dark, Some(true));
+    }
+
+    #[test]
+    fn preferences_migrate_legacy_json_without_new_fields() {
+        let tmp = TempDir::new().expect("tempdir");
+        let store = PreferencesStore::in_config_dir(tmp.path());
+
+        fs::write(
+            store.path(),
+            r#"{ "schemaVersion": 1, "theme": "dark", "lastSystemDark": true }"#,
+        )
+        .expect("write legacy dark");
+        let dark = store.load();
+        assert_eq!(dark.theme, ThemePreference::Dark);
+        assert_eq!(dark.theme_id, ThemeId::OpenNotesDark);
+        assert!(!dark.sync_theme_with_os);
+
+        fs::write(
+            store.path(),
+            r#"{ "schemaVersion": 1, "theme": "light", "lastSystemDark": false }"#,
+        )
+        .expect("write legacy light");
+        let light = store.load();
+        assert_eq!(light.theme, ThemePreference::Light);
+        assert_eq!(light.theme_id, ThemeId::OpenNotesDefault);
+        assert!(!light.sync_theme_with_os);
+
+        fs::write(
+            store.path(),
+            r#"{ "schemaVersion": 1, "theme": "system", "lastSystemDark": false }"#,
+        )
+        .expect("write legacy system");
+        let sys = store.load();
+        assert_eq!(sys.theme, ThemePreference::System);
+        assert!(sys.sync_theme_with_os);
+
+        // Hand-edited file specifying only themeId must respect it instead of forcing OS sync
+        fs::write(
+            store.path(),
+            r#"{ "schemaVersion": 1, "themeId": "forest-sage" }"#,
+        )
+        .expect("write themeId only");
+        let manual = store.load();
+        assert_eq!(manual.theme_id, ThemeId::ForestSage);
+        assert!(!manual.sync_theme_with_os);
+        assert_eq!(manual.theme, ThemePreference::Light);
+
+        fs::write(
+            store.path(),
+            r#"{ "schemaVersion": 1, "themeId": "midnight-ink" }"#,
+        )
+        .expect("write dark themeId only");
+        let manual_dark = store.load();
+        assert_eq!(manual_dark.theme_id, ThemeId::MidnightInk);
+        assert!(!manual_dark.sync_theme_with_os);
+        assert_eq!(manual_dark.theme, ThemePreference::Dark);
+    }
+
+    #[test]
+    fn preferences_clamp_invalid_font_size_and_interface_scale() {
+        let tmp = TempDir::new().expect("tempdir");
+        let store = PreferencesStore::in_config_dir(tmp.path());
+        fs::write(
+            store.path(),
+            r#"{ "schemaVersion": 1, "fontSize": 99, "interfaceScale": 10 }"#,
+        )
+        .expect("write out-of-range values");
+        let loaded = store.load();
+        assert_eq!(loaded.font_size, 14);
+        assert_eq!(loaded.interface_scale, MIN_INTERFACE_SCALE);
     }
 }
