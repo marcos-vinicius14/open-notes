@@ -31,7 +31,7 @@ Follow a branch-per-change flow directly against `main` (there is no `develop` b
 - Keep `main` exclusively updated through Pull Requests — GitHub branch protection forbids direct commits/pushes (including for admins), force pushes, and branch deletion.
 - Keep each PR branch up to date with the latest `main` commit (`strict` status checks are enforced).
 - Merge only after both required CI checks pass: `Rust (fmt, clippy, test)` and `Desktop E2E (Rune headless llvmpipe)`. Run `make verify` (and `make test-e2e` for desktop workflow changes) locally before pushing.
-- Branches are deleted automatically on merge. See `CONTRIBUTING.md` for full PR details.
+- Delete every merged branch on both remote and local after merging: GitHub auto-deletes remote branches on merge; locally, return to `main`, run `git pull --ff-only && git fetch --prune`, and remove merged branches with `git branch -d <branch>`. See `CONTRIBUTING.md` for full PR details.
 
 ### Commits
 
