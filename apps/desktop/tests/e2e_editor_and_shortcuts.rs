@@ -46,22 +46,23 @@ fn editor_modes_task_toggle_shortcuts_and_theme_persistence() {
         { "t": 1.90, "type": "key", "name": "\\", "cmd": true },
         { "t": 2.10, "type": "mark", "name": "sidebar-shown" },
 
-        // Cycle theme (System -> Light) and persist to XDG preferences.json
-        { "t": 2.15, "type": "tap", "key": "btn-theme" },
-        { "t": 2.30, "type": "mark", "name": "theme-light" },
+        // Select Open Notes (Default) from Theme dropdown popover and persist to preferences.json
+        { "t": 2.15, "type": "tap", "key": "btn-theme-dropdown" },
+        { "t": 2.25, "type": "tap", "key": "theme-option-open-notes-default" },
+        { "t": 2.38, "type": "mark", "name": "theme-light" },
 
         // Focus tree item and press '?' to open Keyboard Shortcuts modal, then Escape
-        { "t": 2.35, "type": "tap", "key": "tree-row-sample.md" },
-        { "t": 2.48, "type": "key", "name": "?" },
-        { "t": 2.65, "type": "mark", "name": "shortcuts-open" },
-        { "t": 2.70, "type": "key", "name": "Escape" },
-        { "t": 2.90, "type": "mark", "name": "shortcuts-closed" }
+        { "t": 2.45, "type": "tap", "key": "tree-row-sample.md" },
+        { "t": 2.58, "type": "key", "name": "?" },
+        { "t": 2.75, "type": "mark", "name": "shortcuts-open" },
+        { "t": 2.80, "type": "key", "name": "Escape" },
+        { "t": 3.00, "type": "mark", "name": "shortcuts-closed" }
     ]);
 
     let (_out, tree_path) = env.run_headless(
         "editor-shortcuts",
         &script,
-        190,
+        198,
         Some("mark:source-initial,mark:preview-mode,mark:after-typing,mark:sidebar-hidden,mark:sidebar-shown,mark:theme-light,mark:shortcuts-open,mark:shortcuts-closed"),
         None,
     );
@@ -95,7 +96,7 @@ fn editor_modes_task_toggle_shortcuts_and_theme_persistence() {
     ));
 
     let theme_tree = load_tree(&env.tree_at_file(&tree_path, 5));
-    assert!(has_text(&theme_tree, "Theme: Light"));
+    assert!(has_text(&theme_tree, "Default Theme"));
 
     let shortcuts_open = load_tree(&env.tree_at_file(&tree_path, 6));
     assert!(has_key(&shortcuts_open, "modal-shortcuts-help"));
@@ -119,16 +120,18 @@ fn editor_modes_task_toggle_shortcuts_and_theme_persistence() {
     let prefs_path = env.xdg_config_home.join("open-notes/preferences.json");
     let prefs_raw = fs::read_to_string(&prefs_path).expect("read preferences.json");
     assert!(prefs_raw.contains("\"theme\": \"light\""));
+    assert!(prefs_raw.contains("\"themeId\": \"open-notes-default\""));
+    assert!(prefs_raw.contains("\"syncThemeWithOs\": false"));
 
     let restart_script = json!([{ "t": 0.10, "type": "mark", "name": "restarted" }]);
     let (_out2, restart_tree_path) =
         env.run_headless("theme-restart", &restart_script, 20, None, None);
     let restart_tree = load_tree(&restart_tree_path);
     assert_eq!(
-        find_by_key(&restart_tree, "btn-theme")
+        find_by_key(&restart_tree, "btn-theme-dropdown")
             .and_then(|v| v.get("label"))
             .and_then(|v| v.as_str()),
-        Some("Theme: Light"),
+        Some("Theme: Default Theme"),
         "theme preference must persist across restart"
     );
 }

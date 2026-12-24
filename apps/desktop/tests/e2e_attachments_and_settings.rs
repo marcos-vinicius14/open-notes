@@ -39,19 +39,20 @@ fn vault_settings_and_attachments_picker_drop_clipboard_and_preview_snap() {
         { "t": 0.10, "type": "tap", "key": "btn-welcome-open-vault" },
         { "t": 0.22, "type": "file-dialog", "paths": [vault_dir.to_string_lossy()] },
 
-        // Open Vault Settings and test invalid path rejection
-        { "t": 0.40, "type": "tap", "key": "btn-vault-settings" },
-        { "t": 0.55, "type": "tap", "key": "input-attachments-folder" },
-        { "t": 0.65, "type": "key", "name": "a", "cmd": true },
-        { "t": 0.72, "type": "type", "text": "../outside" },
-        { "t": 1.20, "type": "tap", "key": "btn-settings-save" },
-        { "t": 1.35, "type": "mark", "name": "invalid-settings" },
+        // Open Settings -> Vaults & Sync tab and test invalid path rejection
+        { "t": 0.40, "type": "tap", "key": "btn-settings" },
+        { "t": 0.50, "type": "tap", "key": "settings-tab-vaults-sync" },
+        { "t": 0.60, "type": "tap", "key": "input-attachments-folder" },
+        { "t": 0.70, "type": "key", "name": "a", "cmd": true },
+        { "t": 0.78, "type": "type", "text": "../outside" },
+        { "t": 1.25, "type": "tap", "key": "btn-settings-save" },
+        { "t": 1.40, "type": "mark", "name": "invalid-settings" },
 
         // Enter valid custom folder "assets/media" and save
-        { "t": 1.40, "type": "tap", "key": "input-attachments-folder" },
-        { "t": 1.48, "type": "key", "name": "a", "cmd": true },
-        { "t": 1.55, "type": "type", "text": "assets/media" },
-        { "t": 2.10, "type": "tap", "key": "btn-settings-save" },
+        { "t": 1.46, "type": "tap", "key": "input-attachments-folder" },
+        { "t": 1.54, "type": "key", "name": "a", "cmd": true },
+        { "t": 1.62, "type": "type", "text": "assets/media" },
+        { "t": 2.15, "type": "tap", "key": "btn-settings-save" },
 
         // Open study/lesson.md
         { "t": 2.28, "type": "tap", "key": "tree-row-study" },

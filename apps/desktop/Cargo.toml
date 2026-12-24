@@ -69,3 +69,7 @@ required-features = ["tooling"]
 [[test]]
 name = "e2e_search_and_palette"
 required-features = ["tooling"]
+
+[[test]]
+name = "e2e_ui_refresh_and_themes"
+required-features = ["tooling"]

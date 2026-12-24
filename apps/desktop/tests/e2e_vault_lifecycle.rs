@@ -28,25 +28,25 @@ fn vault_lifecycle_create_open_switch_and_auto_reopen() {
 
     let script = json!([
         { "t": 0.05, "type": "mark", "name": "welcome" },
-        { "t": 0.10, "type": "tap", "key": "btn-welcome-create-vault" },
-        { "t": 0.20, "type": "file-dialog", "paths": [new_vault_dir.to_string_lossy()] },
-        { "t": 0.35, "type": "mark", "name": "created" },
-        { "t": 0.40, "type": "tap", "key": "btn-vault-switcher" },
-        { "t": 0.50, "type": "tap", "key": "switcher-open-vault" },
-        { "t": 0.60, "type": "file-dialog", "paths": [existing_vault_dir.to_string_lossy()] },
-        { "t": 0.75, "type": "mark", "name": "opened-existing" },
-        { "t": 0.80, "type": "tap", "key": "btn-vault-switcher" },
-        { "t": 0.90, "type": "tap", "key": "switcher-recent-1" },
-        { "t": 1.05, "type": "mark", "name": "switched-back" },
-        { "t": 1.10, "type": "tap", "key": "btn-vault-switcher" },
-        { "t": 1.20, "type": "tap", "key": "switcher-recent-1" },
-        { "t": 1.35, "type": "mark", "name": "switched-existing" }
+        { "t": 0.14, "type": "tap", "key": "btn-welcome-create-vault" },
+        { "t": 0.30, "type": "file-dialog", "paths": [new_vault_dir.to_string_lossy()] },
+        { "t": 0.48, "type": "mark", "name": "created" },
+        { "t": 0.56, "type": "tap", "key": "btn-vault-switcher" },
+        { "t": 0.72, "type": "tap", "key": "switcher-open-vault" },
+        { "t": 0.88, "type": "file-dialog", "paths": [existing_vault_dir.to_string_lossy()] },
+        { "t": 1.06, "type": "mark", "name": "opened-existing" },
+        { "t": 1.14, "type": "tap", "key": "btn-vault-switcher" },
+        { "t": 1.30, "type": "tap", "key": "switcher-recent-1" },
+        { "t": 1.48, "type": "mark", "name": "switched-back" },
+        { "t": 1.56, "type": "tap", "key": "btn-vault-switcher" },
+        { "t": 1.72, "type": "tap", "key": "switcher-recent-1" },
+        { "t": 1.90, "type": "mark", "name": "switched-existing" }
     ]);
 
     let (_out, tree_path) = env.run_headless(
         "lifecycle-1",
         &script,
-        110,
+        130,
         Some("mark:welcome,mark:created,mark:opened-existing,mark:switched-back,mark:switched-existing"),
         None,
     );
