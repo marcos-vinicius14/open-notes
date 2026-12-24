@@ -51,6 +51,9 @@ pub enum CoreError {
     #[error("corrupted configuration at {path}: {reason}")]
     ConfigCorrupted { path: PathBuf, reason: String },
 
+    #[error("index error: {0}")]
+    Index(String),
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -74,6 +77,7 @@ impl CoreError {
             Self::AttachmentSourceNotFound(_) => "ATTACHMENT_SOURCE_NOT_FOUND",
             Self::InvalidUtf8(_) => "INVALID_UTF8",
             Self::ConfigCorrupted { .. } => "CONFIG_CORRUPTED",
+            Self::Index(_) => "INDEX_ERROR",
             Self::Io(_) => "IO_ERROR",
         }
     }
