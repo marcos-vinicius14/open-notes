@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use open_notes_core::error::CoreError;
+use open_notes_core::index::{SearchResult, VaultIndex};
 use open_notes_core::recent::{RecentVault, RecentVaultsStore};
 use open_notes_core::trash::{OsTrashProvider, TrashProvider};
 use open_notes_core::vault::{EntryKind, TreeEntry, Vault, VaultConfig};
-use rune::{ClipboardContent, Image, ImageCache, TextEdit, Tx, WakeKey, Waker};
+use rune::{ClipboardContent, FileDialogOptions, Image, ImageCache, TextEdit, Tx, WakeKey, Waker};
 
 use crate::config::{
     config_dir, recent_vaults_store, AppPreferences, PreferencesStore, ThemePreference,
@@ -21,6 +22,113 @@ use crate::markdown_utils::{
 pub const AUTOSAVE_WAKE: WakeKey = WakeKey::new(1);
 pub const AUTOSAVE_DELAY_SECS: f64 = 0.5;
 pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
+pub const QUICK_SWITCHER_LIMIT: usize = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteCommand {
+    OpenQuickSwitcher,
+    NewNote,
+    NewFolder,
+    ToggleEditorMode,
+    SaveNote,
+    ToggleSidebar,
+    VaultSettings,
+    SwitchOpenVault,
+    ThemeLight,
+    ThemeDark,
+    ThemeSystem,
+    ShortcutsHelp,
+    RebuildIndex,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PaletteCommandDef {
+    pub command: PaletteCommand,
+    pub id: &'static str,
+    pub label: &'static str,
+    pub shortcut_hint: Option<&'static str>,
+}
+
+pub const ALL_PALETTE_COMMANDS: &[PaletteCommandDef] = &[
+    PaletteCommandDef {
+        command: PaletteCommand::OpenQuickSwitcher,
+        id: "open-quick-switcher",
+        label: "Open Quick Switcher",
+        shortcut_hint: Some("Ctrl/Cmd+K"),
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::NewNote,
+        id: "new-note",
+        label: "New Note",
+        shortcut_hint: Some("Ctrl/Cmd+N"),
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::NewFolder,
+        id: "new-folder",
+        label: "New Folder",
+        shortcut_hint: None,
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::ToggleEditorMode,
+        id: "toggle-editor-mode",
+        label: "Toggle Editor Mode (Source / Preview)",
+        shortcut_hint: Some("Ctrl/Cmd+E"),
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::SaveNote,
+        id: "save-note",
+        label: "Save Note",
+        shortcut_hint: Some("Ctrl/Cmd+S"),
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::ToggleSidebar,
+        id: "toggle-sidebar",
+        label: "Toggle Sidebar",
+        shortcut_hint: Some("Ctrl/Cmd+\\"),
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::VaultSettings,
+        id: "vault-settings",
+        label: "Vault Settings",
+        shortcut_hint: None,
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::SwitchOpenVault,
+        id: "switch-vault",
+        label: "Switch / Open Vault",
+        shortcut_hint: None,
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::ThemeLight,
+        id: "theme-light",
+        label: "Theme: Light",
+        shortcut_hint: None,
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::ThemeDark,
+        id: "theme-dark",
+        label: "Theme: Dark",
+        shortcut_hint: None,
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::ThemeSystem,
+        id: "theme-system",
+        label: "Theme: System",
+        shortcut_hint: None,
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::ShortcutsHelp,
+        id: "shortcuts-help",
+        label: "Keyboard Shortcuts Help",
+        shortcut_hint: Some("?"),
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::RebuildIndex,
+        id: "rebuild-index",
+        label: "Rebuild Search Index",
+        shortcut_hint: None,
+    },
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorMode {
@@ -150,6 +258,15 @@ pub enum ActiveModal {
         error: Option<String>,
     },
     ShortcutsHelp,
+    QuickSwitcher {
+        query: Box<TextEdit>,
+        results: Vec<SearchResult>,
+        selected_index: usize,
+    },
+    CommandPalette {
+        query: Box<TextEdit>,
+        selected_index: usize,
+    },
 }
 
 pub struct AppState {
@@ -159,6 +276,8 @@ pub struct AppState {
     pub preferences: AppPreferences,
     pub recent_vaults: Vec<RecentVault>,
     pub vault: Option<Vault>,
+    pub index: Option<VaultIndex>,
+    pub index_error: Option<String>,
     pub vault_name: String,
     pub vault_path: String,
     pub vault_config: VaultConfig,
@@ -207,6 +326,8 @@ impl AppState {
             preferences,
             recent_vaults,
             vault: None,
+            index: None,
+            index_error: None,
             vault_name: String::new(),
             vault_path: String::new(),
             vault_config: VaultConfig::default(),
@@ -262,10 +383,14 @@ impl AppState {
         self.preferences.theme
     }
 
-    pub fn cycle_theme(&mut self, tx: &mut Tx) {
-        self.preferences.theme = self.preferences.theme.cycle();
+    pub fn set_theme_preference(&mut self, pref: ThemePreference, tx: &mut Tx) {
+        self.preferences.theme = pref;
         let _ = self.prefs_store.save(&self.preferences);
         tx.set_color_scheme(self.preferences.theme.to_color_scheme());
+    }
+
+    pub fn cycle_theme(&mut self, tx: &mut Tx) {
+        self.set_theme_preference(self.preferences.theme.cycle(), tx);
     }
 
     pub fn open_vault(&mut self, path: &Path, tx: Option<&mut Tx>) -> bool {
@@ -325,6 +450,7 @@ impl AppState {
         self.vault_path = info.path;
         self.vault_config = config;
         self.tree = tree;
+        self.open_index_for_vault(&vault);
         self.vault = Some(vault);
         self.expanded_folders.clear();
         self.focused_tree_path = self.visible_rows().first().map(|r| r.relative_path.clone());
@@ -510,6 +636,7 @@ impl AppState {
                     self.error = None;
                 }
                 self.preload_active_images();
+                self.index_upsert(&rel);
                 true
             }
             Err(e) => {
@@ -645,7 +772,9 @@ impl AppState {
                             uses_crlf,
                             last_saved_content: doc.content,
                         });
-                        self.focused_tree_path = Some(doc.relative_path);
+                        let created_path = doc.relative_path;
+                        self.focused_tree_path = Some(created_path.clone());
+                        self.index_upsert(&created_path);
                         self.loaded_images.clear();
                         self.error = None;
                         if let Some(tx) = tx_opt {
@@ -717,6 +846,7 @@ impl AppState {
                         self.remap_paths_after_change(&old_path, &loc.relative_path, entry_kind);
                         self.inline_action = InlineTreeAction::None;
                         self.refresh_tree();
+                        self.index_scan();
                         self.focused_tree_path = Some(loc.relative_path.clone());
                         self.loaded_images.clear();
                         self.preload_active_images();
@@ -825,6 +955,7 @@ impl AppState {
                 }
                 self.active_modal = ActiveModal::None;
                 self.refresh_tree();
+                self.index_scan();
                 self.focused_tree_path = Some(loc.relative_path);
                 self.loaded_images.clear();
                 self.preload_active_images();
@@ -863,8 +994,10 @@ impl AppState {
     }
 
     pub fn confirm_delete(&mut self, permanent: bool, tx: Option<&mut Tx>) {
-        let target_path = match &self.active_modal {
-            ActiveModal::DeleteConfirm { target_path, .. } => target_path.clone(),
+        let (target_path, target_kind) = match &self.active_modal {
+            ActiveModal::DeleteConfirm {
+                target_path, kind, ..
+            } => (target_path.clone(), *kind),
             _ => return,
         };
         let res = match &self.vault {
@@ -894,6 +1027,11 @@ impl AppState {
                     .retain(|p| !path_affected(p, &target_path));
                 self.active_modal = ActiveModal::None;
                 self.refresh_tree();
+                if target_kind == EntryKind::Note {
+                    self.index_remove(&target_path);
+                } else {
+                    self.index_scan();
+                }
                 self.error = None;
             }
             Err(CoreError::TrashUnavailable(msg)) if !permanent => {
@@ -944,6 +1082,7 @@ impl AppState {
                 self.vault_config = updated;
                 self.active_modal = ActiveModal::None;
                 self.refresh_tree();
+                self.index_scan();
                 self.error = None;
             }
             Err(e) => {
@@ -958,6 +1097,309 @@ impl AppState {
         self.context_menu = None;
         self.vault_switcher_open = false;
         self.active_modal = ActiveModal::ShortcutsHelp;
+    }
+
+    fn record_index_error(&mut self, err: impl std::fmt::Display) -> String {
+        let msg = format!("Search index unavailable: {err}");
+        self.index_error = Some(msg.clone());
+        msg
+    }
+
+    fn open_index_for_vault(&mut self, vault: &Vault) {
+        self.index = None;
+        match VaultIndex::open(vault).and_then(|mut idx| idx.scan(vault).map(|_| idx)) {
+            Ok(idx) => {
+                self.index = Some(idx);
+                self.index_error = None;
+            }
+            Err(e) => {
+                self.record_index_error(e);
+            }
+        }
+    }
+
+    fn index_upsert(&mut self, relative_path: &str) {
+        let (Some(vault), Some(index)) = (&self.vault, &mut self.index) else {
+            return;
+        };
+        match index.upsert_note(vault, relative_path) {
+            Ok(_) => self.index_error = None,
+            Err(e) => {
+                self.record_index_error(e);
+            }
+        }
+    }
+
+    fn index_remove(&mut self, relative_path: &str) {
+        let Some(index) = &mut self.index else {
+            return;
+        };
+        match index.remove_note(relative_path) {
+            Ok(()) => self.index_error = None,
+            Err(e) => {
+                self.record_index_error(e);
+            }
+        }
+    }
+
+    fn index_scan(&mut self) {
+        let (Some(vault), Some(index)) = (&self.vault, &mut self.index) else {
+            return;
+        };
+        match index.scan(vault) {
+            Ok(_) => self.index_error = None,
+            Err(e) => {
+                self.record_index_error(e);
+            }
+        }
+    }
+
+    pub fn rebuild_index(&mut self) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let result = match &mut self.index {
+            Some(idx) => idx.rebuild(&vault).map(|_| None),
+            None => {
+                VaultIndex::open(&vault).and_then(|mut idx| idx.rebuild(&vault).map(|_| Some(idx)))
+            }
+        };
+        match result {
+            Ok(Some(new_idx)) => {
+                self.index = Some(new_idx);
+                self.index_error = None;
+            }
+            Ok(None) => {
+                self.index_error = None;
+            }
+            Err(e) => {
+                let msg = self.record_index_error(e);
+                self.set_error(msg, false);
+            }
+        }
+    }
+
+    pub fn toggle_quick_switcher(&mut self, tx: Option<&mut Tx>) {
+        if matches!(self.active_modal, ActiveModal::QuickSwitcher { .. }) {
+            self.dismiss_overlay_with_focus(tx);
+        } else {
+            self.open_quick_switcher(tx);
+        }
+    }
+
+    pub fn open_quick_switcher(&mut self, tx: Option<&mut Tx>) {
+        if self.vault.is_none() {
+            return;
+        }
+        self.context_menu = None;
+        self.vault_switcher_open = false;
+        self.inline_action = InlineTreeAction::None;
+        let results = self.search_index_query("");
+        self.active_modal = ActiveModal::QuickSwitcher {
+            query: Box::new(TextEdit::new("")),
+            results,
+            selected_index: 0,
+        };
+        if let Some(tx) = tx {
+            tx.focus_when_shown("input-quick-switcher", true);
+        }
+    }
+
+    fn search_index_query(&mut self, query: &str) -> Vec<SearchResult> {
+        let Some(index) = &self.index else {
+            return Vec::new();
+        };
+        match index.search(query, QUICK_SWITCHER_LIMIT) {
+            Ok(results) => {
+                self.index_error = None;
+                results
+            }
+            Err(e) => {
+                self.record_index_error(e);
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn update_quick_switcher_query(&mut self) {
+        let query = match &self.active_modal {
+            ActiveModal::QuickSwitcher { query, .. } => query.text.clone(),
+            _ => return,
+        };
+        let results = self.search_index_query(&query);
+        if let ActiveModal::QuickSwitcher {
+            results: slot,
+            selected_index,
+            ..
+        } = &mut self.active_modal
+        {
+            *slot = results;
+            *selected_index = 0;
+        }
+    }
+
+    pub fn confirm_quick_switcher(&mut self, tx: Option<&mut Tx>) {
+        let target = match &self.active_modal {
+            ActiveModal::QuickSwitcher {
+                results,
+                selected_index,
+                ..
+            } => results
+                .get(*selected_index)
+                .map(|r| r.relative_path.clone()),
+            _ => return,
+        };
+        if let Some(relative_path) = target {
+            self.open_quick_switcher_entry(&relative_path, tx);
+        }
+    }
+
+    pub fn open_quick_switcher_entry(&mut self, relative_path: &str, tx: Option<&mut Tx>) {
+        self.active_modal = ActiveModal::None;
+        let mut tx_opt = tx;
+        if self.select_note(relative_path, tx_opt.as_deref_mut())
+            && self.editor_mode == EditorMode::Source
+        {
+            if let Some(tx) = tx_opt {
+                tx.focus_when_shown("note-editor", true);
+            }
+        }
+    }
+
+    pub fn toggle_command_palette(&mut self, tx: Option<&mut Tx>) {
+        if matches!(self.active_modal, ActiveModal::CommandPalette { .. }) {
+            self.dismiss_overlay_with_focus(tx);
+        } else {
+            self.open_command_palette(tx);
+        }
+    }
+
+    pub fn open_command_palette(&mut self, tx: Option<&mut Tx>) {
+        self.context_menu = None;
+        self.vault_switcher_open = false;
+        self.inline_action = InlineTreeAction::None;
+        self.active_modal = ActiveModal::CommandPalette {
+            query: Box::new(TextEdit::new("")),
+            selected_index: 0,
+        };
+        if let Some(tx) = tx {
+            tx.focus_when_shown("input-command-palette", true);
+        }
+    }
+
+    pub fn filtered_palette_commands(&self, query: &str) -> Vec<&'static PaletteCommandDef> {
+        let needle = query.trim().to_lowercase();
+        let has_vault = self.vault.is_some();
+        let has_note = self.active_note.is_some();
+        ALL_PALETTE_COMMANDS
+            .iter()
+            .filter(|def| match def.command {
+                PaletteCommand::OpenQuickSwitcher
+                | PaletteCommand::NewNote
+                | PaletteCommand::NewFolder
+                | PaletteCommand::ToggleSidebar
+                | PaletteCommand::VaultSettings
+                | PaletteCommand::RebuildIndex => has_vault,
+                PaletteCommand::ToggleEditorMode | PaletteCommand::SaveNote => has_note,
+                PaletteCommand::SwitchOpenVault
+                | PaletteCommand::ThemeLight
+                | PaletteCommand::ThemeDark
+                | PaletteCommand::ThemeSystem
+                | PaletteCommand::ShortcutsHelp => true,
+            })
+            .filter(|def| needle.is_empty() || def.label.to_lowercase().contains(&needle))
+            .collect()
+    }
+
+    pub fn move_overlay_selection(&mut self, delta: isize) {
+        match &mut self.active_modal {
+            ActiveModal::QuickSwitcher {
+                results,
+                selected_index,
+                ..
+            } => {
+                let len = results.len();
+                if len == 0 {
+                    *selected_index = 0;
+                    return;
+                }
+                let next = (*selected_index as isize + delta).clamp(0, len as isize - 1);
+                *selected_index = next as usize;
+            }
+            ActiveModal::CommandPalette { query, .. } => {
+                let q = query.text.clone();
+                let len = self.filtered_palette_commands(&q).len();
+                if let ActiveModal::CommandPalette { selected_index, .. } = &mut self.active_modal {
+                    if len == 0 {
+                        *selected_index = 0;
+                        return;
+                    }
+                    let next = (*selected_index as isize + delta).clamp(0, len as isize - 1);
+                    *selected_index = next as usize;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn confirm_command_palette(&mut self, tx: &mut Tx) {
+        let cmd = match &self.active_modal {
+            ActiveModal::CommandPalette {
+                query,
+                selected_index,
+            } => {
+                let q = query.text.clone();
+                let idx = *selected_index;
+                self.filtered_palette_commands(&q)
+                    .get(idx)
+                    .map(|def| def.command)
+            }
+            _ => return,
+        };
+        let Some(cmd) = cmd else {
+            return;
+        };
+        self.execute_palette_command(cmd, tx);
+    }
+
+    pub fn execute_palette_command(&mut self, cmd: PaletteCommand, tx: &mut Tx) {
+        self.active_modal = ActiveModal::None;
+        match cmd {
+            PaletteCommand::OpenQuickSwitcher => self.open_quick_switcher(Some(tx)),
+            PaletteCommand::NewNote => self.start_create_note(None, Some(tx)),
+            PaletteCommand::NewFolder => self.start_create_folder(None, Some(tx)),
+            PaletteCommand::ToggleEditorMode => self.toggle_editor_mode(),
+            PaletteCommand::SaveNote => {
+                self.flush_save(Some(tx));
+            }
+            PaletteCommand::ToggleSidebar => {
+                self.sidebar_open = !self.sidebar_open;
+            }
+            PaletteCommand::VaultSettings => self.open_vault_settings(),
+            PaletteCommand::SwitchOpenVault => {
+                if self.vault.is_some() {
+                    self.sidebar_open = true;
+                    self.vault_switcher_open = true;
+                } else {
+                    let options = FileDialogOptions {
+                        title: "Open Vault".into(),
+                        ..Default::default()
+                    };
+                    tx.open_folder(options, |s: &mut AppState, result, tx| match result {
+                        Ok(Some(folder)) => {
+                            s.open_vault(&folder, Some(tx));
+                        }
+                        Ok(None) => {}
+                        Err(e) => s.set_error(e.to_string(), false),
+                    });
+                }
+            }
+            PaletteCommand::ThemeLight => self.set_theme_preference(ThemePreference::Light, tx),
+            PaletteCommand::ThemeDark => self.set_theme_preference(ThemePreference::Dark, tx),
+            PaletteCommand::ThemeSystem => self.set_theme_preference(ThemePreference::System, tx),
+            PaletteCommand::ShortcutsHelp => self.open_shortcuts_help(),
+            PaletteCommand::RebuildIndex => self.rebuild_index(),
+        }
     }
 
     pub fn attach_paths(&mut self, paths: &[PathBuf], tx: Option<&mut Tx>) -> bool {
@@ -1096,7 +1538,7 @@ impl AppState {
         self.expanded_folders = new_expanded;
     }
 
-    pub fn dismiss_overlay(&mut self) -> bool {
+    pub fn dismiss_overlay_with_focus(&mut self, tx: Option<&mut Tx>) -> bool {
         if self.context_menu.is_some() {
             self.context_menu = None;
             return true;
@@ -1109,8 +1551,21 @@ impl AppState {
             self.inline_action = InlineTreeAction::None;
             return true;
         }
+        let restore_editor = matches!(
+            self.active_modal,
+            ActiveModal::QuickSwitcher { .. } | ActiveModal::CommandPalette { .. }
+        );
         if !matches!(self.active_modal, ActiveModal::None) {
             self.active_modal = ActiveModal::None;
+            if restore_editor {
+                if let Some(tx) = tx {
+                    if self.active_note.is_some() && self.editor_mode == EditorMode::Source {
+                        tx.focus("note-editor", true);
+                    } else {
+                        tx.focus("root", true);
+                    }
+                }
+            }
             return true;
         }
         false

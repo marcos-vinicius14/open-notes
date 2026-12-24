@@ -8,14 +8,14 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::attachment::{
-    save_attachment_bytes, save_attachment_from_path, validate_attachments_folder, SavedAttachment,
-    DEFAULT_ATTACHMENTS_FOLDER,
+    save_attachment_bytes, save_attachment_from_path, validate_attachments_folder,
+    validate_relative_config_path, SavedAttachment, DEFAULT_ATTACHMENTS_FOLDER,
 };
 use crate::error::CoreError;
 use crate::trash::{OsTrashProvider, TrashProvider};
 
-const OPEN_NOTES_DIR: &str = ".open-notes";
-const LOCAL_DIR: &str = "local";
+pub(crate) const OPEN_NOTES_DIR: &str = ".open-notes";
+pub(crate) const LOCAL_DIR: &str = "local";
 const GITIGNORE_FILE: &str = ".gitignore";
 const CONFIG_FILE: &str = "config.json";
 const DEFAULT_GITIGNORE: &str = "local/\n";
@@ -36,6 +36,8 @@ pub struct VaultConfig {
     pub schema_version: u32,
     #[serde(default = "default_attachments_folder")]
     pub attachments_folder: String,
+    #[serde(default)]
+    pub protected_paths: Vec<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -45,12 +47,24 @@ impl Default for VaultConfig {
         Self {
             schema_version: 1,
             attachments_folder: default_attachments_folder(),
+            protected_paths: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
 }
 
-/// Kind of entry in a Vault's file tree.
+pub fn validate_protected_paths(raw_paths: &[String]) -> Result<Vec<String>, CoreError> {
+    let mut normalized = Vec::with_capacity(raw_paths.len());
+    let mut seen = HashSet::with_capacity(raw_paths.len());
+    for raw in raw_paths {
+        let clean = validate_relative_config_path("protectedPaths", raw)?;
+        if seen.insert(clean.clone()) {
+            normalized.push(clean);
+        }
+    }
+    Ok(normalized)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EntryKind {
@@ -58,7 +72,6 @@ pub enum EntryKind {
     Note,
 }
 
-/// Canonical location of a created, renamed, or moved Vault entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryLocation {
@@ -737,7 +750,7 @@ fn is_illegal_note_name_char(ch: char) -> bool {
     ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
 }
 
-fn strip_markdown_extension(file_name: &str) -> Option<&str> {
+pub(crate) fn strip_markdown_extension(file_name: &str) -> Option<&str> {
     let bytes = file_name.as_bytes();
     if bytes.len() > 3 && bytes[bytes.len() - 3..].eq_ignore_ascii_case(b".md") {
         Some(&file_name[..file_name.len() - 3])

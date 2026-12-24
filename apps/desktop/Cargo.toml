@@ -20,6 +20,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "0197d11ed457a23d5e617
     "wayland-csd-frame",
     "dbus",
     "desktop-shell",
+    "native-file-dialog",
     "text-full",
     "text-edit",
     "text-selection",
@@ -63,4 +64,8 @@ required-features = ["tooling"]
 
 [[test]]
 name = "e2e_attachments_and_settings"
+required-features = ["tooling"]
+
+[[test]]
+name = "e2e_search_and_palette"
 required-features = ["tooling"]

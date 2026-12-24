@@ -20,44 +20,45 @@ pub struct SavedAttachment {
     pub markdown: String,
 }
 
-/// Validates and normalizes the `attachmentsFolder` setting as a clean Vault-relative path.
-pub fn validate_attachments_folder(raw: &str) -> Result<String, CoreError> {
+/// Validates and normalizes a clean Vault-relative forward-slash path for configuration fields.
+pub(crate) fn validate_relative_config_path(field: &str, raw: &str) -> Result<String, CoreError> {
     let trimmed = raw.trim();
     let invalid = |reason: &str| CoreError::InvalidConfigValue {
-        field: "attachmentsFolder".to_string(),
+        field: field.to_string(),
         reason: reason.to_string(),
     };
 
     if trimmed.is_empty() {
-        return Err(invalid("attachments folder cannot be empty"));
+        return Err(invalid("path cannot be empty"));
     }
     if trimmed.starts_with('/') || trimmed.ends_with('/') || trimmed.contains('\\') {
         return Err(invalid(
-            "attachments folder must be a relative forward-slash path inside the Vault",
+            "must be a relative forward-slash path inside the Vault",
         ));
     }
 
     let mut normalized_segments = Vec::new();
     for segment in trimmed.split('/') {
         if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(invalid(
-                "attachments folder cannot contain empty, '.', or '..' segments",
-            ));
+            return Err(invalid("path cannot contain empty, '.', or '..' segments"));
         }
         if segment.starts_with('.') {
             return Err(invalid(
-                "attachments folder cannot use hidden or internal metadata directories",
+                "path cannot use hidden or internal metadata directories",
             ));
         }
         if segment.chars().any(is_illegal_segment_char) {
-            return Err(invalid(
-                "attachments folder contains illegal filename characters",
-            ));
+            return Err(invalid("path contains illegal filename characters"));
         }
         normalized_segments.push(segment);
     }
 
     Ok(normalized_segments.join("/"))
+}
+
+/// Validates and normalizes the `attachmentsFolder` setting as a clean Vault-relative path.
+pub fn validate_attachments_folder(raw: &str) -> Result<String, CoreError> {
+    validate_relative_config_path("attachmentsFolder", raw)
 }
 
 pub fn is_image_extension(ext: &str) -> bool {

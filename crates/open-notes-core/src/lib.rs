@@ -2,6 +2,7 @@
 
 pub mod attachment;
 pub mod error;
+pub mod index;
 pub mod recent;
 pub mod trash;
 pub mod vault;
