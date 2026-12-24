@@ -23,6 +23,16 @@ Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `doc
 
 Every new user-facing workflow (screen, modal, core keyboard/editor interaction, **Attachment** flow) must ship with a native Rune headless E2E test in `apps/desktop/tests/` (declared with `required-features = ["tooling"]`) validating behavior from rendered UI state through real `open-notes-core` disk writes and isolated OS Trash. Keep `tooling` out of default/release features. Run `make test-e2e` whenever changing desktop user workflows.
 
+### Branching & Pull Requests
+
+Follow a branch-per-change flow directly against `main` (there is no `develop` branch):
+
+- Start every change on a dedicated branch created from an up-to-date `main` (e.g. `feat/<slug>`, `fix/<slug>`, `docs/<slug>`, `chore/<slug>` matching the Conventional Commit type).
+- Keep `main` exclusively updated through Pull Requests — GitHub branch protection forbids direct commits/pushes (including for admins), force pushes, and branch deletion.
+- Keep each PR branch up to date with the latest `main` commit (`strict` status checks are enforced).
+- Merge only after both required CI checks pass: `Rust (fmt, clippy, test)` and `Desktop E2E (Rune headless llvmpipe)`. Run `make verify` (and `make test-e2e` for desktop workflow changes) locally before pushing.
+- Branches are deleted automatically on merge. See `CONTRIBUTING.md` for full PR details.
+
 ### Commits
 
 Use Conventional Commits (`type(scope): imperative English summary` — e.g. `feat(core): ...`, `fix(desktop): ...`, `docs: ...`, `chore(tooling): ...`) with types `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`. Group logically distinct changes into separate atomic commits.
