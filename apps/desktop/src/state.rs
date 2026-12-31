@@ -16,7 +16,10 @@ use open_notes_core::markdown::{
 use open_notes_core::recent::{RecentVault, RecentVaultsStore};
 use open_notes_core::rewrite::{move_entry_with_rewrites, rename_entry_with_rewrites};
 use open_notes_core::trash::{OsTrashProvider, TrashProvider};
-use open_notes_core::vault::{EntryKind, TreeEntry, Vault, VaultConfig};
+use open_notes_core::vault::{EntryKind, NoteDocument, TreeEntry, Vault, VaultConfig};
+use open_notes_core::watcher::{
+    apply_change_batch, VaultChangeBatch, VaultWatcher, DEFAULT_DEBOUNCE,
+};
 use rune::{ClipboardContent, FileDialogOptions, Image, ImageCache, TextEdit, Tx, WakeKey, Waker};
 
 pub const WIKILINK_URL_PREFIX: &str = "opennotes-wikilink:";
@@ -242,6 +245,12 @@ impl SaveStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExternalConflict {
+    ModifiedOnDisk,
+    DeletedOnDisk,
+}
+
 #[derive(Clone, Debug)]
 pub struct ActiveNote {
     pub relative_path: String,
@@ -374,6 +383,8 @@ pub struct AppState {
     pub expanded_folders: HashSet<String>,
     pub focused_tree_path: Option<String>,
     pub active_note: Option<ActiveNote>,
+    pub last_synced_hash: Option<[u8; 32]>,
+    pub external_conflict: Option<ExternalConflict>,
     pub editor: TextEdit,
     pub editor_mode: EditorMode,
     pub save_status: SaveStatus,
@@ -396,6 +407,8 @@ pub struct AppState {
     pub error: Option<AppError>,
     pub system_dark: bool,
     waker: Option<Waker>,
+    watcher: Option<VaultWatcher>,
+    watcher_debounce: Duration,
     image_cache: Option<ImageCache>,
     pub loaded_images: HashMap<String, Image>,
 }
@@ -434,6 +447,8 @@ impl AppState {
             expanded_folders: HashSet::new(),
             focused_tree_path: None,
             active_note: None,
+            last_synced_hash: None,
+            external_conflict: None,
             editor: new_note_editor(""),
             editor_mode: EditorMode::Source,
             save_status: SaveStatus::Saved,
@@ -456,6 +471,8 @@ impl AppState {
             error: None,
             system_dark,
             waker: None,
+            watcher: None,
+            watcher_debounce: DEFAULT_DEBOUNCE,
             image_cache: None,
             loaded_images: HashMap::new(),
         };
@@ -477,7 +494,68 @@ impl AppState {
     pub fn set_waker(&mut self, waker: Waker) {
         self.image_cache = Some(ImageCache::new(waker.clone()));
         self.waker = Some(waker);
+        if self.vault.is_some() {
+            self.start_watcher_for_active_vault();
+        }
         self.preload_active_images();
+    }
+
+    pub fn close_vault(&mut self, tx: Option<&mut Tx>) -> bool {
+        if !self.flush_save(tx) {
+            return false;
+        }
+        self.watcher = None;
+        self.vault = None;
+        self.index = None;
+        self.index_error = None;
+        self.vault_name.clear();
+        self.vault_path.clear();
+        self.vault_config = VaultConfig::default();
+        self.tree.clear();
+        self.expanded_folders.clear();
+        self.focused_tree_path = None;
+        self.active_note = None;
+        self.last_synced_hash = None;
+        self.external_conflict = None;
+        self.editor = new_note_editor("");
+        self.editor_mode = EditorMode::Source;
+        self.save_status = SaveStatus::Saved;
+        self.autosave_due_at = None;
+        self.last_saved_at = None;
+        self.vault_switcher_open = false;
+        self.theme_dropdown_open = false;
+        self.settings_dropdown_open = None;
+        self.inline_action = InlineTreeAction::None;
+        self.context_menu = None;
+        self.active_modal = ActiveModal::None;
+        self.active_properties.clear();
+        self.active_backlinks.clear();
+        self.vault_tags.clear();
+        self.collapsed_tag_nodes.clear();
+        self.status_notice = None;
+        self.loaded_images.clear();
+        self.error = None;
+        true
+    }
+
+    fn start_watcher_for_active_vault(&mut self) {
+        self.watcher = None;
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        let waker = self.waker.clone();
+        match VaultWatcher::start(vault, self.watcher_debounce, move || {
+            if let Some(w) = &waker {
+                w();
+            }
+        }) {
+            Ok(w) => {
+                self.watcher = Some(w);
+            }
+            Err(e) => {
+                self.status_notice = Some(format!("Filesystem watcher unavailable: {e}"));
+            }
+        }
     }
 
     pub fn record_system_dark(&mut self, is_dark: bool) {
@@ -500,6 +578,9 @@ impl AppState {
     }
 
     pub fn format_save_status_label(&self) -> String {
+        if self.external_conflict.is_some() {
+            return "Conflict · autosave paused".to_string();
+        }
         match self.save_status {
             SaveStatus::Saved => match self.last_saved_at {
                 None => "Saved".to_string(),
@@ -662,15 +743,19 @@ impl AppState {
             self.recent_vaults = updated;
         }
 
+        self.watcher = None;
         self.vault_name = info.name;
         self.vault_path = info.path;
         self.vault_config = config;
         self.tree = tree;
         self.open_index_for_vault(&vault);
         self.vault = Some(vault);
+        self.start_watcher_for_active_vault();
         self.expanded_folders.clear();
         self.focused_tree_path = self.visible_rows().first().map(|r| r.relative_path.clone());
         self.active_note = None;
+        self.last_synced_hash = None;
+        self.external_conflict = None;
         self.editor = new_note_editor("");
         self.editor_mode = EditorMode::Source;
         self.save_status = SaveStatus::Saved;
@@ -776,12 +861,15 @@ impl AppState {
         match vault.read_note(relative_path) {
             Ok(doc) => {
                 let (lf_text, uses_crlf) = split_crlf(&doc.content);
+                let synced_hash = hash_bytes(doc.content.as_bytes());
                 self.editor = new_note_editor(&lf_text);
                 self.editor_mode = EditorMode::Source;
                 self.save_status = SaveStatus::Saved;
                 self.autosave_due_at = None;
                 self.last_saved_at = Some(Instant::now());
                 self.theme_dropdown_open = false;
+                self.last_synced_hash = Some(synced_hash);
+                self.external_conflict = None;
                 self.active_note = Some(ActiveNote {
                     relative_path: doc.relative_path.clone(),
                     name: doc.name,
@@ -811,21 +899,293 @@ impl AppState {
         self.save_status = SaveStatus::Unsaved;
         self.status_notice = None;
         self.link_revision = self.link_revision.wrapping_add(1);
+        self.schedule_autosave(tx);
+    }
+
+    pub fn schedule_autosave(&mut self, tx: &mut Tx) {
+        if self.external_conflict.is_some() {
+            self.autosave_due_at = None;
+            tx.cancel_wake(AUTOSAVE_WAKE);
+            return;
+        }
         self.autosave_due_at = Some(tx.clock() + AUTOSAVE_DELAY_SECS);
         tx.wake_after_key(AUTOSAVE_WAKE, AUTOSAVE_DELAY);
     }
 
     pub fn poll(&mut self, now_s: f64, tx: &mut Tx) -> bool {
-        if let Some(due) = self.autosave_due_at {
-            if now_s >= due {
-                self.flush_save(Some(tx));
-                return true;
+        let mut changed = self.process_watcher_events(Some(tx));
+        if self.external_conflict.is_none() {
+            if let Some(due) = self.autosave_due_at {
+                if now_s >= due {
+                    self.flush_save(Some(tx));
+                    changed = true;
+                }
             }
         }
-        false
+        changed
     }
 
-    pub fn flush_save(&mut self, tx: Option<&mut Tx>) -> bool {
+    /// Drains any queued filesystem watcher batches and reconciles the Index, tree,
+    /// Inspector, attachments, and active Note state. Returns `true` if any batch was processed.
+    pub fn process_watcher_events(&mut self, tx: Option<&mut Tx>) -> bool {
+        let Some(batch) = self.watcher.as_ref().and_then(VaultWatcher::drain_merged) else {
+            return false;
+        };
+        self.apply_watcher_batch(batch, tx);
+        true
+    }
+
+    fn apply_watcher_batch(&mut self, batch: VaultChangeBatch, tx: Option<&mut Tx>) {
+        if batch.is_empty() {
+            return;
+        }
+
+        // 1. Reconcile SQLite Index incrementally (or via fallback scan).
+        if let (Some(vault), Some(index)) = (&self.vault, &mut self.index) {
+            match apply_change_batch(vault, index, &batch) {
+                Ok(_) => self.index_error = None,
+                Err(e) => {
+                    self.record_index_error(e);
+                }
+            }
+        }
+
+        // 2. Refresh file tree if structure changed.
+        if batch.tree_changed || batch.needs_full_rescan {
+            self.refresh_tree();
+        }
+
+        // 3. Reconcile the currently open Note (auto-reload, rename-follow, delete-close, or conflict).
+        self.reconcile_active_note_with_batch(&batch, tx);
+
+        // 4. Reload active images when attachments changed.
+        if batch.attachments_changed || batch.needs_full_rescan {
+            self.loaded_images.clear();
+            self.preload_active_images();
+        }
+
+        // 5. Refresh Inspector data and live Quick Switcher results.
+        self.refresh_inspector_data();
+        if matches!(self.active_modal, ActiveModal::QuickSwitcher { .. }) {
+            self.update_quick_switcher_query();
+        }
+    }
+
+    fn reconcile_active_note_with_batch(&mut self, batch: &VaultChangeBatch, tx: Option<&mut Tx>) {
+        let (Some(vault), Some(active)) = (self.vault.clone(), self.active_note.clone()) else {
+            return;
+        };
+
+        let active_rel = active.relative_path.clone();
+        let local_serialized = restore_line_endings(&self.editor.text, active.uses_crlf);
+        let local_hash = hash_bytes(local_serialized.as_bytes());
+        let has_unsaved_edits = match self.last_synced_hash {
+            Some(synced) => local_hash != synced,
+            None => self.save_status != SaveStatus::Saved,
+        };
+
+        // Follow clean external rename pairs seamlessly.
+        if !has_unsaved_edits && self.external_conflict.is_none() {
+            if let Some((_, new_rel)) = batch
+                .renamed_notes
+                .iter()
+                .find(|(from, _)| from == &active_rel)
+            {
+                if let Ok(doc) = vault.read_note(new_rel) {
+                    let disk_hash = hash_bytes(doc.content.as_bytes());
+                    let new_path = doc.relative_path.clone();
+                    if Some(disk_hash) != self.last_synced_hash {
+                        self.apply_reloaded_doc(doc, tx);
+                    } else if let Some(active_mut) = self.active_note.as_mut() {
+                        active_mut.relative_path = new_path.clone();
+                        active_mut.name = doc.name;
+                        self.last_synced_hash = Some(disk_hash);
+                        self.save_status = SaveStatus::Saved;
+                        self.external_conflict = None;
+                        self.loaded_images.clear();
+                        self.preload_active_images();
+                    }
+                    self.focused_tree_path = Some(new_path.clone());
+                    self.expand_ancestors(&new_path);
+                    return;
+                }
+            }
+        }
+
+        let affected = batch.needs_full_rescan
+            || batch.upserted_notes.iter().any(|p| p == &active_rel)
+            || batch.removed_notes.iter().any(|p| p == &active_rel);
+        if !affected {
+            return;
+        }
+
+        match vault.read_note(&active_rel) {
+            Ok(doc) => {
+                let disk_hash = hash_bytes(doc.content.as_bytes());
+
+                // Self-write echo or unchanged disk bytes.
+                if self.last_synced_hash == Some(disk_hash) && self.external_conflict.is_none() {
+                    return;
+                }
+
+                // External content now matches our local buffer byte-for-byte.
+                if local_hash == disk_hash {
+                    self.mark_synced_with_disk(doc.content, disk_hash, tx);
+                    return;
+                }
+
+                if !has_unsaved_edits {
+                    // Clean open Note: auto-reload from disk preserving CRLF/LF.
+                    self.apply_reloaded_doc(doc, tx);
+                } else {
+                    // Dirty open Note: pause autosave immediately and surface conflict banner.
+                    self.pause_autosave_for_conflict(ExternalConflict::ModifiedOnDisk, tx);
+                }
+            }
+            Err(CoreError::NoteNotFound(_)) => {
+                if !has_unsaved_edits {
+                    let removed_name = active.name;
+                    self.clear_active_note(tx);
+                    self.status_notice = Some(format!("\"{removed_name}\" was removed on disk"));
+                } else {
+                    self.pause_autosave_for_conflict(ExternalConflict::DeletedOnDisk, tx);
+                }
+            }
+            Err(_) => {
+                // Transient read failure (e.g. non-UTF-8 or lock mid-write); keep state intact.
+            }
+        }
+    }
+
+    fn pause_autosave_for_conflict(&mut self, conflict: ExternalConflict, tx: Option<&mut Tx>) {
+        self.autosave_due_at = None;
+        if let Some(tx) = tx {
+            tx.cancel_wake(AUTOSAVE_WAKE);
+        }
+        self.external_conflict = Some(conflict);
+    }
+
+    fn mark_synced_with_disk(
+        &mut self,
+        disk_content: String,
+        disk_hash: [u8; 32],
+        tx: Option<&mut Tx>,
+    ) {
+        if let Some(active_mut) = self.active_note.as_mut() {
+            active_mut.last_saved_content = disk_content;
+        }
+        self.last_synced_hash = Some(disk_hash);
+        self.save_status = SaveStatus::Saved;
+        self.autosave_due_at = None;
+        self.external_conflict = None;
+        self.last_saved_at = Some(Instant::now());
+        if let Some(tx) = tx {
+            tx.cancel_wake(AUTOSAVE_WAKE);
+        }
+        if self.error.as_ref().is_some_and(|e| e.can_retry_save) {
+            self.error = None;
+        }
+    }
+
+    fn apply_reloaded_doc(&mut self, doc: NoteDocument, tx: Option<&mut Tx>) {
+        let disk_hash = hash_bytes(doc.content.as_bytes());
+        let (lf_text, uses_crlf) = split_crlf(&doc.content);
+        let prev_anchor = clamp_char_boundary(&lf_text, self.editor.anchor);
+        let prev_focus = clamp_char_boundary(&lf_text, self.editor.focus);
+        self.editor = new_note_editor(&lf_text);
+        self.editor.set_selection(prev_anchor, prev_focus);
+        self.save_status = SaveStatus::Saved;
+        self.autosave_due_at = None;
+        self.last_synced_hash = Some(disk_hash);
+        self.external_conflict = None;
+        self.active_note = Some(ActiveNote {
+            relative_path: doc.relative_path,
+            name: doc.name,
+            uses_crlf,
+            last_saved_content: doc.content,
+        });
+        if let Some(tx) = tx {
+            tx.cancel_wake(AUTOSAVE_WAKE);
+        }
+        self.loaded_images.clear();
+        self.preload_active_images();
+    }
+
+    fn clear_active_note(&mut self, tx: Option<&mut Tx>) {
+        self.active_note = None;
+        self.last_synced_hash = None;
+        self.external_conflict = None;
+        self.editor = new_note_editor("");
+        self.editor_mode = EditorMode::Source;
+        self.save_status = SaveStatus::Saved;
+        self.autosave_due_at = None;
+        self.last_saved_at = None;
+        if let Some(tx) = tx {
+            tx.cancel_wake(AUTOSAVE_WAKE);
+        }
+        self.loaded_images.clear();
+    }
+
+    pub fn resolve_conflict_reload(&mut self, tx: Option<&mut Tx>) {
+        let (Some(vault), Some(active)) = (self.vault.clone(), self.active_note.clone()) else {
+            return;
+        };
+        match vault.read_note(&active.relative_path) {
+            Ok(doc) => {
+                self.apply_reloaded_doc(doc, tx);
+                self.last_saved_at = Some(Instant::now());
+                if self.error.as_ref().is_some_and(|e| e.can_retry_save) {
+                    self.error = None;
+                }
+                self.refresh_inspector_data();
+            }
+            Err(CoreError::NoteNotFound(_)) => {
+                self.external_conflict = Some(ExternalConflict::DeletedOnDisk);
+            }
+            Err(e) => {
+                self.set_error(e.to_string(), false);
+            }
+        }
+    }
+
+    pub fn resolve_conflict_keep_local(&mut self, tx: Option<&mut Tx>) {
+        let (Some(vault), Some(active)) = (self.vault.clone(), self.active_note.clone()) else {
+            return;
+        };
+        let disk_content = restore_line_endings(&self.editor.text, active.uses_crlf);
+        match vault.write_note_creating_parents(&active.relative_path, &disk_content) {
+            Ok(()) => {
+                let synced_hash = hash_bytes(disk_content.as_bytes());
+                self.mark_synced_with_disk(disk_content, synced_hash, tx);
+                self.refresh_tree();
+                self.preload_active_images();
+                self.index_upsert(&active.relative_path);
+                self.refresh_inspector_data();
+            }
+            Err(e) => {
+                self.set_error(e.to_string(), false);
+            }
+        }
+    }
+
+    pub fn resolve_conflict_discard_close(&mut self, tx: Option<&mut Tx>) {
+        self.clear_active_note(tx);
+        self.refresh_tree();
+        self.refresh_inspector_data();
+    }
+
+    pub fn flush_save(&mut self, mut tx: Option<&mut Tx>) -> bool {
+        // Reconcile any queued external watcher events before attempting a disk write.
+        let _ = self.process_watcher_events(tx.as_deref_mut());
+
+        if self.external_conflict.is_some() {
+            self.autosave_due_at = None;
+            if let Some(tx) = tx {
+                tx.cancel_wake(AUTOSAVE_WAKE);
+            }
+            return false;
+        }
+
         let Some(note) = self.active_note.as_ref() else {
             self.autosave_due_at = None;
             if let Some(tx) = tx {
@@ -848,13 +1208,45 @@ impl AppState {
             return false;
         };
 
-        self.save_status = SaveStatus::Saving;
         let rel = note.relative_path.clone();
+
+        // Synchronous pre-write hash guard: even if an external mutation happened inside the
+        // watcher debounce window right before autosave, Ctrl/Cmd+S, or a retry after a transient
+        // save error, never silently overwrite divergent disk content.
+        if let Some(expected_hash) = self.last_synced_hash {
+            match vault.read_note(&rel) {
+                Ok(doc) => {
+                    let disk_hash = hash_bytes(doc.content.as_bytes());
+                    if disk_hash != expected_hash {
+                        if hash_bytes(disk_content.as_bytes()) == disk_hash {
+                            self.mark_synced_with_disk(doc.content, disk_hash, tx);
+                            return true;
+                        }
+                        self.pause_autosave_for_conflict(ExternalConflict::ModifiedOnDisk, tx);
+                        return false;
+                    }
+                }
+                Err(CoreError::NoteNotFound(_)) => {
+                    // Only allow proceeding on missing file when retrying from SaveStatus::Error
+                    // (e.g. after recovering an unwritable path) or when a non-file entry sits at
+                    // that path so write_note surfaces a retryable I/O error.
+                    if self.save_status != SaveStatus::Error && !vault.root().join(&rel).exists() {
+                        self.pause_autosave_for_conflict(ExternalConflict::DeletedOnDisk, tx);
+                        return false;
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+
+        self.save_status = SaveStatus::Saving;
         match vault.write_note(&rel, &disk_content) {
             Ok(()) => {
+                let synced_hash = hash_bytes(disk_content.as_bytes());
                 if let Some(active) = self.active_note.as_mut() {
                     active.last_saved_content = disk_content;
                 }
+                self.last_synced_hash = Some(synced_hash);
                 self.save_status = SaveStatus::Saved;
                 self.autosave_due_at = None;
                 self.last_saved_at = Some(Instant::now());
@@ -1015,11 +1407,14 @@ impl AppState {
                         self.inline_action = InlineTreeAction::None;
                         self.refresh_tree();
                         let (lf_text, uses_crlf) = split_crlf(&doc.content);
+                        let synced_hash = hash_bytes(doc.content.as_bytes());
                         self.editor = new_note_editor(&lf_text);
                         self.editor_mode = EditorMode::Source;
                         self.save_status = SaveStatus::Saved;
                         self.autosave_due_at = None;
                         self.last_saved_at = Some(Instant::now());
+                        self.last_synced_hash = Some(synced_hash);
+                        self.external_conflict = None;
                         self.active_note = Some(ActiveNote {
                             relative_path: doc.relative_path.clone(),
                             name: doc.name,
@@ -1257,16 +1652,7 @@ impl AppState {
                     .as_ref()
                     .is_some_and(|n| path_affected(&n.relative_path, &target_path));
                 if affects_active {
-                    self.active_note = None;
-                    self.editor = new_note_editor("");
-                    self.editor_mode = EditorMode::Source;
-                    self.save_status = SaveStatus::Saved;
-                    self.autosave_due_at = None;
-                    self.last_saved_at = None;
-                    if let Some(tx) = tx {
-                        tx.cancel_wake(AUTOSAVE_WAKE);
-                    }
-                    self.loaded_images.clear();
+                    self.clear_active_note(tx);
                 }
                 self.expanded_folders
                     .retain(|p| !path_affected(p, &target_path));
@@ -1699,20 +2085,9 @@ impl AppState {
             return;
         }
         let path = active.relative_path.clone();
-        if let Ok(doc) = vault.read_note(&path) {
-            let (lf_text, uses_crlf) = split_crlf(&doc.content);
-            let prev_anchor = self.editor.anchor.min(lf_text.len());
-            let prev_focus = self.editor.focus.min(lf_text.len());
-            self.editor = new_note_editor(&lf_text);
-            self.editor.set_selection(prev_anchor, prev_focus);
-            self.save_status = SaveStatus::Saved;
-            self.autosave_due_at = None;
-            self.active_note = Some(ActiveNote {
-                relative_path: doc.relative_path,
-                name: doc.name,
-                uses_crlf,
-                last_saved_content: doc.content,
-            });
+        let doc = vault.read_note(&path).ok();
+        if let Some(doc) = doc {
+            self.apply_reloaded_doc(doc, None);
         }
     }
 
@@ -2166,6 +2541,18 @@ fn new_note_editor(initial: &str) -> TextEdit {
     TextEdit::new(initial).with_return_inserts_newline(true)
 }
 
+fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
+}
+
+fn clamp_char_boundary(text: &str, byte_idx: usize) -> usize {
+    let mut idx = byte_idx.min(text.len());
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
 fn format_rewrite_notice(updated_links: usize, updated_notes: usize) -> Option<String> {
     if updated_links == 0 {
         return None;
@@ -2572,5 +2959,358 @@ mod tests {
         assert!(state.flush_save(None));
         let saved = fs::read_to_string(vault_dir.join(&note.relative_path)).expect("read");
         assert!(saved.contains("**bold**") && saved.contains("- [ ] "));
+    }
+
+    fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if cond() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("timed out after {timeout:?} waiting for condition");
+    }
+
+    fn make_fast_watcher_state(tmp: &TempDir) -> AppState {
+        let mut state = make_test_state(tmp, Box::new(OsTrashProvider));
+        state.watcher_debounce = Duration::from_millis(40);
+        state
+    }
+
+    #[test]
+    fn watcher_self_write_echo_does_not_reload_or_show_conflict() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_fast_watcher_state(&tmp);
+        assert!(state.create_vault(&vault_dir, None));
+        let note = state
+            .vault
+            .as_ref()
+            .unwrap()
+            .create_note("echo")
+            .expect("create note");
+        state.refresh_tree();
+        assert!(state.select_note(&note.relative_path, None));
+
+        state.editor.insert("Local saved content");
+        state.save_status = SaveStatus::Unsaved;
+        assert!(state.flush_save(None));
+        assert_eq!(state.save_status, SaveStatus::Saved);
+
+        // Wait for our own atomic write to flow through notify -> debouncer -> poll.
+        let mut processed = false;
+        wait_until(Duration::from_secs(3), || {
+            if state.process_watcher_events(None) {
+                processed = true;
+            }
+            processed
+        });
+
+        assert!(state.external_conflict.is_none());
+        assert_eq!(state.save_status, SaveStatus::Saved);
+        assert_eq!(state.editor.text, "Local saved content");
+    }
+
+    #[test]
+    fn watcher_clean_open_note_auto_reloads_preserving_crlf_and_multibyte_caret() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_fast_watcher_state(&tmp);
+        assert!(state.create_vault(&vault_dir, None));
+        fs::write(vault_dir.join("note.md"), "Line 1\r\nLine 2\r\n").expect("seed crlf");
+        state.refresh_tree();
+        assert!(state.select_note("note.md", None));
+        assert!(state.active_note.as_ref().unwrap().uses_crlf);
+
+        // Place caret beyond the length of the upcoming shorter multibyte replacement.
+        state.editor.set_selection(12, 12);
+
+        fs::write(vault_dir.join("note.md"), "Olá\r\nMundo\r\n").expect("external write");
+        wait_until(Duration::from_secs(3), || {
+            state.process_watcher_events(None);
+            state.editor.text == "Olá\nMundo\n"
+        });
+
+        assert!(state.external_conflict.is_none());
+        assert_eq!(state.save_status, SaveStatus::Saved);
+        assert!(state.active_note.as_ref().unwrap().uses_crlf);
+        assert!(state.editor.text.is_char_boundary(state.editor.focus));
+    }
+
+    #[test]
+    fn watcher_clean_open_note_follows_external_rename_and_closes_on_delete_with_notice() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_fast_watcher_state(&tmp);
+        assert!(state.create_vault(&vault_dir, None));
+        fs::write(vault_dir.join("orig.md"), "# Original\n").expect("seed");
+        state.refresh_tree();
+        assert!(state.select_note("orig.md", None));
+
+        // External rename on clean Note follows new path seamlessly.
+        fs::rename(vault_dir.join("orig.md"), vault_dir.join("moved.md")).expect("rename");
+        wait_until(Duration::from_secs(3), || {
+            state.process_watcher_events(None);
+            state
+                .active_note
+                .as_ref()
+                .is_some_and(|n| n.relative_path == "moved.md")
+        });
+        assert!(state.external_conflict.is_none());
+        assert_eq!(state.save_status, SaveStatus::Saved);
+
+        // External delete on clean Note closes Note with discreet status notice.
+        fs::remove_file(vault_dir.join("moved.md")).expect("delete");
+        wait_until(Duration::from_secs(3), || {
+            state.process_watcher_events(None);
+            state.active_note.is_none()
+        });
+        assert!(state.external_conflict.is_none());
+        assert!(state
+            .status_notice
+            .as_deref()
+            .is_some_and(|msg| msg.contains("moved") && msg.contains("removed on disk")));
+    }
+
+    #[test]
+    fn watcher_dirty_external_modify_blocks_flush_and_resolves_both_choices() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_fast_watcher_state(&tmp);
+        assert!(state.create_vault(&vault_dir, None));
+        fs::write(vault_dir.join("shared.md"), "Initial\n").expect("seed");
+        fs::write(vault_dir.join("other.md"), "Other\n").expect("seed other");
+        state.refresh_tree();
+        assert!(state.select_note("shared.md", None));
+
+        // Make unsaved local edit + armed autosave timer.
+        state.editor.replace_text_recorded("Local unsaved draft\n");
+        state.save_status = SaveStatus::Unsaved;
+        state.autosave_due_at = Some(10.0);
+
+        // External modification arrives on disk.
+        fs::write(vault_dir.join("shared.md"), "External disk edit\n").expect("external write");
+        wait_until(Duration::from_secs(3), || {
+            state.process_watcher_events(None);
+            state.external_conflict == Some(ExternalConflict::ModifiedOnDisk)
+        });
+
+        // Autosave paused, flush_save blocked, switching notes blocked, disk untouched.
+        assert!(state.autosave_due_at.is_none());
+        assert!(!state.flush_save(None));
+        assert!(!state.select_note("other.md", None));
+        assert_eq!(
+            fs::read_to_string(vault_dir.join("shared.md")).unwrap(),
+            "External disk edit\n"
+        );
+        assert_eq!(state.editor.text, "Local unsaved draft\n");
+
+        // Choice 1: Reload from Disk.
+        state.resolve_conflict_reload(None);
+        assert!(state.external_conflict.is_none());
+        assert_eq!(state.save_status, SaveStatus::Saved);
+        assert_eq!(state.editor.text, "External disk edit\n");
+
+        // Trigger a second conflict and choose Keep Local.
+        state
+            .editor
+            .replace_text_recorded("My winning local edit\n");
+        state.save_status = SaveStatus::Unsaved;
+        fs::write(vault_dir.join("shared.md"), "External edit v2\n").expect("external write 2");
+        wait_until(Duration::from_secs(3), || {
+            state.process_watcher_events(None);
+            state.external_conflict == Some(ExternalConflict::ModifiedOnDisk)
+        });
+
+        state.resolve_conflict_keep_local(None);
+        assert!(state.external_conflict.is_none());
+        assert_eq!(state.save_status, SaveStatus::Saved);
+        assert_eq!(
+            fs::read_to_string(vault_dir.join("shared.md")).unwrap(),
+            "My winning local edit\n"
+        );
+    }
+
+    #[test]
+    fn watcher_dirty_external_matching_bytes_resolves_without_conflict() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_fast_watcher_state(&tmp);
+        assert!(state.create_vault(&vault_dir, None));
+        fs::write(vault_dir.join("same.md"), "Start\n").expect("seed");
+        state.refresh_tree();
+        assert!(state.select_note("same.md", None));
+
+        state.editor.replace_text_recorded("Converged text\n");
+        state.save_status = SaveStatus::Unsaved;
+        state.autosave_due_at = Some(10.0);
+
+        fs::write(vault_dir.join("same.md"), "Converged text\n").expect("matching write");
+        wait_until(Duration::from_secs(3), || {
+            state.process_watcher_events(None);
+            state.save_status == SaveStatus::Saved
+        });
+
+        assert!(state.external_conflict.is_none());
+        assert!(state.autosave_due_at.is_none());
+    }
+
+    #[test]
+    fn watcher_dirty_external_delete_supports_keep_local_and_discard_close() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_fast_watcher_state(&tmp);
+        assert!(state.create_vault(&vault_dir, None));
+        fs::create_dir_all(vault_dir.join("sub/dir")).expect("mkdir");
+        fs::write(vault_dir.join("sub/dir/draft.md"), "Old\n").expect("seed");
+        state.refresh_tree();
+        assert!(state.select_note("sub/dir/draft.md", None));
+
+        state
+            .editor
+            .replace_text_recorded("Important unsaved note\n");
+        state.save_status = SaveStatus::Unsaved;
+        state.autosave_due_at = Some(10.0);
+
+        // Delete the entire parent folder externally.
+        fs::remove_dir_all(vault_dir.join("sub")).expect("rm sub");
+        wait_until(Duration::from_secs(3), || {
+            state.process_watcher_events(None);
+            state.external_conflict == Some(ExternalConflict::DeletedOnDisk)
+        });
+
+        assert!(state.autosave_due_at.is_none());
+        assert!(!state.flush_save(None));
+        assert_eq!(state.editor.text, "Important unsaved note\n");
+
+        // Keep Local recreates missing parent directories and writes local buffer.
+        state.resolve_conflict_keep_local(None);
+        assert!(state.external_conflict.is_none());
+        assert_eq!(state.save_status, SaveStatus::Saved);
+        assert_eq!(
+            fs::read_to_string(vault_dir.join("sub/dir/draft.md")).unwrap(),
+            "Important unsaved note\n"
+        );
+
+        // Delete again while dirty, then choose Discard & Close.
+        state.editor.replace_text_recorded("Throwaway edit\n");
+        state.save_status = SaveStatus::Unsaved;
+        fs::remove_file(vault_dir.join("sub/dir/draft.md")).expect("rm file");
+        wait_until(Duration::from_secs(3), || {
+            state.process_watcher_events(None);
+            state.external_conflict == Some(ExternalConflict::DeletedOnDisk)
+        });
+
+        state.resolve_conflict_discard_close(None);
+        assert!(state.external_conflict.is_none());
+        assert!(state.active_note.is_none());
+        assert!(!vault_dir.join("sub/dir/draft.md").exists());
+    }
+
+    #[test]
+    fn watcher_stops_on_vault_switch_and_close() {
+        let tmp = TempDir::new().expect("tempdir");
+        let v1 = tmp.path().join("Vault1");
+        let v2 = tmp.path().join("Vault2");
+        let mut state = make_fast_watcher_state(&tmp);
+
+        assert!(state.create_vault(&v1, None));
+        assert!(state.watcher.is_some());
+
+        assert!(state.create_vault(&v2, None));
+        assert!(state.watcher.is_some());
+
+        // Writing to v1 after switching to v2 must not affect v2's tree or emit events.
+        fs::write(v1.join("stale.md"), "# Stale\n").expect("write v1");
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(!state.process_watcher_events(None));
+        assert!(find_entry(&state.tree, "stale.md").is_none());
+
+        assert!(state.close_vault(None));
+        assert!(state.watcher.is_none());
+        assert!(state.vault.is_none());
+    }
+
+    #[test]
+    fn retry_after_save_error_still_detects_external_modification_conflict() {
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_fast_watcher_state(&tmp);
+        assert!(state.create_vault(&vault_dir, None));
+        fs::write(vault_dir.join("note.md"), "Initial\n").expect("seed");
+        state.refresh_tree();
+        assert!(state.select_note("note.md", None));
+
+        // Simulate a prior transient save error while local edits are dirty, and an external
+        // editor concurrently modifies note.md on disk before the user clicks Retry.
+        state
+            .editor
+            .replace_text_recorded("Local draft after error\n");
+        state.save_status = SaveStatus::Error;
+        state.set_error("transient disk error", true);
+        fs::write(vault_dir.join("note.md"), "External edit during error\n").expect("ext write");
+
+        assert!(!state.flush_save(None));
+        assert_eq!(
+            state.external_conflict,
+            Some(ExternalConflict::ModifiedOnDisk)
+        );
+        assert_eq!(
+            fs::read_to_string(vault_dir.join("note.md")).unwrap(),
+            "External edit during error\n"
+        );
+    }
+
+    #[test]
+    fn watcher_external_attachment_edit_refreshes_loaded_images_live() {
+        // Two valid 1x1 PNGs with distinct pixel payloads (red vs green).
+        const RED_PNG: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99,
+            0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        const BLUE_PNG: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0x60, 0x60, 0xf8, 0xff, 0x1f, 0x00, 0x03, 0x03, 0x01, 0xfe, 0x80, 0x7a,
+            0x8a, 0x5e, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+
+        let tmp = TempDir::new().expect("tempdir");
+        let vault_dir = tmp.path().join("Vault");
+        let mut state = make_fast_watcher_state(&tmp);
+        state.set_waker(Arc::new(|| {}));
+        assert!(state.create_vault(&vault_dir, None));
+
+        fs::create_dir_all(vault_dir.join("attachments")).expect("mkdir attachments");
+        fs::write(vault_dir.join("attachments/pic.png"), RED_PNG).expect("write red png");
+        fs::write(
+            vault_dir.join("visual.md"),
+            "# Visual\n\n![diagram](attachments/pic.png)\n",
+        )
+        .expect("write note");
+        state.refresh_tree();
+        assert!(state.select_note("visual.md", None));
+
+        let initial_id = state
+            .loaded_images
+            .get("attachments/pic.png")
+            .expect("initial image loaded")
+            .id();
+
+        // Externally overwrite the referenced Attachment image with different bytes.
+        fs::write(vault_dir.join("attachments/pic.png"), BLUE_PNG).expect("write blue png");
+
+        wait_until(Duration::from_secs(3), || {
+            state.process_watcher_events(None);
+            state
+                .loaded_images
+                .get("attachments/pic.png")
+                .is_some_and(|img| img.id() != initial_id)
+        });
     }
 }
