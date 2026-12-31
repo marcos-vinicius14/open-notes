@@ -3,7 +3,9 @@
 pub mod attachment;
 pub mod error;
 pub mod index;
+pub mod markdown;
 pub mod recent;
+pub mod rewrite;
 pub mod trash;
 pub mod vault;
 

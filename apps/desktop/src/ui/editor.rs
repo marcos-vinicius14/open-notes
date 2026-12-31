@@ -1,13 +1,20 @@
-use rune::{col, el, row, text, text_input, Color, Cursor, El, FileDialogOptions, ScrollSpec, Tx};
-use rune_kit::{Kit, Markdown, MarkdownStyle};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use open_notes_core::markdown::extract_wikilink_runs;
+use rune::{
+    col, el, row, text, text_input, Color, Cursor, El, FileDialogOptions, LinkPaint, ScrollSpec,
+    Span, Tx,
+};
+use rune_kit::{Kit, Markdown, MarkdownStyle, TextLink};
 
 use crate::config::ThemeId;
 use crate::markdown_utils::{extract_tags, strip_frontmatter, FormatAction};
-use crate::state::{AppState, EditorMode, SaveStatus};
+use crate::state::{AppState, EditorMode, PreviewLinkInfo, SaveStatus, WIKILINK_URL_PREFIX};
 use crate::theme::{editor_text_style, theme_meta, CajueiroPalette, ALL_THEMES};
 use crate::ui::icons::{
     svg_icon, CHECK, CHECK_SQUARE, CHEVRON_DOWN, IMAGE, INLINE_CODE, LINK, LIST_BULLET,
-    LIST_ORDERED, PALETTE, PAPERCLIP, SAVE, SIDEBAR_LEFT,
+    LIST_ORDERED, PALETTE, PANEL_RIGHT, PAPERCLIP, SAVE, SIDEBAR_LEFT,
 };
 use crate::ui::widgets::{
     button, error_banner, icon_button, icon_text_button, open_notes_mark, swatch_dots,
@@ -161,6 +168,50 @@ fn editor_header(s: &AppState, resolved_theme_id: ThemeId, pal: &CajueiroPalette
         ))
         .child(title_col);
 
+    let inspector_btn = el()
+        .key("btn-toggle-inspector")
+        .role("button")
+        .label(if s.preferences.inspector_open {
+            "Hide Backlinks panel"
+        } else {
+            "Show Backlinks panel"
+        })
+        .focusable(true)
+        .focus_ring(2.0, 1.0, pal.accent)
+        .padding(7.0)
+        .radius(6.0)
+        .fill(if s.preferences.inspector_open {
+            pal.accent_subtle
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if s.preferences.inspector_open {
+                pal.accent
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover(if s.preferences.inspector_open {
+            pal.accent_subtle
+        } else {
+            pal.bg_hover
+        })
+        .cursor(Cursor::Pointer)
+        .child(svg_icon(
+            &PANEL_RIGHT,
+            16.0,
+            if s.preferences.inspector_open {
+                pal.accent
+            } else {
+                pal.text_secondary
+            },
+        ))
+        .on_press(|state: &mut AppState| {
+            state.toggle_inspector();
+        });
+
     if s.active_note.is_some() {
         header = header
             .child(mode_toggle(s.editor_mode, pal, kit))
@@ -213,9 +264,10 @@ fn editor_header(s: &AppState, resolved_theme_id: ThemeId, pal: &CajueiroPalette
                 |state, tx| {
                     state.flush_save(Some(tx));
                 },
-            ));
+            ))
+            .child(inspector_btn);
     } else {
-        header = header.child(theme_btn);
+        header = header.child(theme_btn).child(inspector_btn);
     }
 
     header
@@ -419,10 +471,17 @@ fn source_editor(s: &AppState, pal: &CajueiroPalette, kit: &Kit) -> El {
         )
 }
 
-fn preview_editor(s: &AppState, _pal: &CajueiroPalette, kit: &Kit, md_style: &MarkdownStyle) -> El {
+fn preview_editor(s: &AppState, pal: &CajueiroPalette, kit: &Kit, md_style: &MarkdownStyle) -> El {
     let images = s.loaded_images.clone();
     let preview_src = strip_frontmatter(&s.editor.text).to_string();
     let frontmatter_offset = s.editor.text.len().saturating_sub(preview_src.len());
+    let link_meta: Rc<HashMap<String, PreviewLinkInfo>> = Rc::new(s.compute_preview_link_map());
+    let link_meta_for_style = link_meta.clone();
+    let link_meta_for_help = link_meta;
+    let unresolved_color = pal.text_muted;
+    let hover_accent = pal.accent;
+    let link_rev = s.link_revision;
+
     col()
         .key("editor-preview-scroll")
         .w_full()
@@ -436,6 +495,31 @@ fn preview_editor(s: &AppState, _pal: &CajueiroPalette, kit: &Kit, md_style: &Ma
                 .key("note-preview")
                 .style(md_style.clone())
                 .images(move |src| images.get(src).cloned())
+                .text_links(link_rev, |run: &str| {
+                    extract_wikilink_runs(run)
+                        .into_iter()
+                        .map(|m| {
+                            let url = format!("{WIKILINK_URL_PREFIX}{}", m.target_with_heading);
+                            TextLink::new(m.start..m.end, url).text(m.display_label)
+                        })
+                        .collect()
+                })
+                .link_style(move |url| {
+                    let info = link_meta_for_style.get(url)?;
+                    if !info.is_resolved {
+                        Some((
+                            Span::new(0, 0).color(unresolved_color),
+                            LinkPaint::new().color(hover_accent),
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .link_help(move |url| link_meta_for_help.get(url).map(|info| info.tooltip.clone()))
+                .link_help_key(link_rev)
+                .on_link_tx(|state: &mut AppState, url, tx| {
+                    state.follow_preview_link(url, Some(tx));
+                })
                 .on_task(move |state: &mut AppState, _block_key, offset, checked| {
                     state.toggle_task_at(frontmatter_offset + offset, checked);
                 })
@@ -470,18 +554,28 @@ fn split_editor(s: &AppState, pal: &CajueiroPalette, kit: &Kit, md_style: &Markd
 fn tags_bar(tags: &[String], pal: &CajueiroPalette, kit: &Kit) -> El {
     let mut pills = row().gap(8.0).flex_wrap().center_y().w_full();
     for tag in tags {
+        let query_tag = tag.clone();
         pills = pills.child(
             el().key(format!("tag-chip-{tag}"))
+                .role("button")
+                .label(format!("Filter by #{tag}"))
+                .focusable(true)
+                .focus_ring(2.0, 0.0, pal.accent)
                 .px(10.0)
                 .py(4.0)
                 .radius(12.0)
                 .fill(pal.bg_code)
                 .border(1.0, pal.border_subtle)
+                .hover(pal.bg_hover)
+                .cursor(Cursor::Pointer)
                 .child(
                     text(format!("#{tag}"))
                         .font(kit.ty.small)
                         .color(pal.text_secondary),
-                ),
+                )
+                .on_press(move |state: &mut AppState, tx: &mut Tx| {
+                    state.open_quick_switcher_with_query(&format!("#{query_tag} "), Some(tx));
+                }),
         );
     }
 

@@ -385,6 +385,101 @@ impl Vault {
         })
     }
 
+    /// Validates a full Vault-relative Note path (creating missing intermediate folders inside
+    /// the Vault) and atomically creates an empty `.md` Note without clobbering existing files.
+    pub fn create_note_at_path(&self, raw_relative_path: &str) -> Result<NoteDocument, CoreError> {
+        let trimmed = raw_relative_path.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('/')
+            || trimmed.ends_with('/')
+            || trimmed.contains('\\')
+        {
+            return Err(CoreError::InvalidPath(raw_relative_path.to_string()));
+        }
+
+        let segments: Vec<&str> = trimmed.split('/').collect();
+        let (last_seg, folder_segs) = segments
+            .split_last()
+            .ok_or_else(|| CoreError::InvalidPath(raw_relative_path.to_string()))?;
+
+        if last_seg.to_ascii_lowercase().ends_with(".md.enc") {
+            return Err(CoreError::InvalidPath(raw_relative_path.to_string()));
+        }
+
+        let mut clean_folders = Vec::with_capacity(folder_segs.len());
+        for seg in folder_segs {
+            clean_folders.push(validate_folder_segment(seg)?);
+        }
+        let (file_name, stem) = validate_note_segment(last_seg)?;
+
+        let parent_rel = if clean_folders.is_empty() {
+            None
+        } else {
+            Some(clean_folders.join("/"))
+        };
+        let relative_path = join_relative_path(parent_rel.as_deref(), &file_name);
+
+        if let Ok(cfg) = self.config() {
+            if let Ok(att) = validate_attachments_folder(&cfg.attachments_folder) {
+                if relative_path == att
+                    || relative_path
+                        .strip_prefix(&att)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                {
+                    return Err(CoreError::InvalidPath(relative_path));
+                }
+            }
+        }
+
+        let mut parent_dir = self.root.clone();
+        for seg in &clean_folders {
+            parent_dir.push(seg);
+            match fs::symlink_metadata(&parent_dir) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        let canonical = fs::canonicalize(&parent_dir)
+                            .map_err(|_| CoreError::InvalidPath(relative_path.clone()))?;
+                        if !canonical.starts_with(&self.root) || !canonical.is_dir() {
+                            return Err(CoreError::InvalidPath(relative_path));
+                        }
+                    } else if !meta.is_dir() {
+                        return Err(CoreError::InvalidPath(relative_path));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    fs::create_dir(&parent_dir)?;
+                }
+                Err(err) => return Err(CoreError::Io(err)),
+            }
+        }
+        let canonical_parent = fs::canonicalize(&parent_dir)
+            .map_err(|_| CoreError::InvalidPath(relative_path.clone()))?;
+        if !canonical_parent.starts_with(&self.root) || !canonical_parent.is_dir() {
+            return Err(CoreError::InvalidPath(relative_path));
+        }
+
+        let target = canonical_parent.join(&file_name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(CoreError::NoteAlreadyExists(relative_path));
+        }
+
+        let temp = NamedTempFile::new_in(&canonical_parent)?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(&target).map_err(|err| {
+            if err.error.kind() == std::io::ErrorKind::AlreadyExists {
+                CoreError::NoteAlreadyExists(relative_path.clone())
+            } else {
+                CoreError::Io(err.error)
+            }
+        })?;
+
+        Ok(NoteDocument {
+            relative_path,
+            name: stem,
+            content: String::new(),
+        })
+    }
+
     /// Creates a new folder inside `parent_relative_path` (or the Vault root when `None`).
     pub fn create_folder(
         &self,

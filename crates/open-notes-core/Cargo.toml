@@ -14,3 +14,4 @@ trash.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true
 blake3.workspace = true
+yaml-rust2.workspace = true

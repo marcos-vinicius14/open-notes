@@ -22,6 +22,8 @@ pub const GLOBAL_SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl/Cmd + S", "Save active Note now"),
     ("Ctrl/Cmd + E", "Toggle Source / Preview"),
     ("Ctrl/Cmd + \\", "Toggle sidebar"),
+    ("Ctrl/Cmd + Shift + B", "Toggle Backlinks panel"),
+    ("Ctrl/Cmd + Enter", "Follow Link at Cursor"),
     ("Ctrl/Cmd + V", "Paste clipboard image Attachment"),
     ("?", "Open Keyboard Shortcuts"),
     ("Escape", "Close modal, menu, or inline input"),
@@ -80,6 +82,27 @@ pub fn handle_key_preview(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
 
     if ev.is_command('\\') && s.vault.is_some() && matches!(s.active_modal, ActiveModal::None) {
         s.sidebar_open = !s.sidebar_open;
+        return true;
+    }
+
+    if ev.is_command('b')
+        && ev.mods.shift
+        && s.vault.is_some()
+        && matches!(s.active_modal, ActiveModal::None)
+    {
+        s.toggle_inspector();
+        return true;
+    }
+
+    if matches!(ev.key, Key::Enter)
+        && (ev.mods.ctrl || ev.mods.cmd)
+        && !ev.mods.alt
+        && s.active_note.is_some()
+        && matches!(s.editor_mode, EditorMode::Source | EditorMode::Split)
+        && matches!(s.active_modal, ActiveModal::None)
+        && matches!(s.inline_action, InlineTreeAction::None)
+    {
+        s.follow_link_at_cursor(Some(tx));
         return true;
     }
 

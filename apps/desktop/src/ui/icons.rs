@@ -125,6 +125,18 @@ pub static SIDEBAR_LEFT: Icon = Icon {
     body: r#"<rect x="3" y="3" width="18" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9 3v18" fill="none" stroke="currentColor" stroke-width="1.8"/>"#,
 };
 
+pub static PANEL_RIGHT: Icon = Icon {
+    name: "on-panel-right",
+    view: 24.0,
+    body: r#"<rect x="3" y="3" width="18" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 3v18" fill="none" stroke="currentColor" stroke-width="1.8"/>"#,
+};
+
+pub static HASH: Icon = Icon {
+    name: "on-hash",
+    view: 24.0,
+    body: r#"<line x1="4" y1="9" x2="20" y2="9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="4" y1="15" x2="20" y2="15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="10" y1="3" x2="8" y2="21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="16" y1="3" x2="14" y2="21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
+};
+
 pub static CODE: Icon = Icon {
     name: "on-code",
     view: 24.0,

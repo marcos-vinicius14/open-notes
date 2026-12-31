@@ -1,19 +1,4 @@
-pub fn split_crlf(raw: &str) -> (String, bool) {
-    let uses_crlf = raw.contains("\r\n");
-    if uses_crlf {
-        (raw.replace("\r\n", "\n"), true)
-    } else {
-        (raw.to_string(), false)
-    }
-}
-
-pub fn restore_line_endings(lf_text: &str, uses_crlf: bool) -> String {
-    if !uses_crlf {
-        return lf_text.to_string();
-    }
-    let normalized = lf_text.replace("\r\n", "\n");
-    normalized.replace('\n', "\r\n")
-}
+pub use open_notes_core::markdown::{percent_decode, restore_line_endings, split_crlf};
 
 pub fn extract_markdown_image_urls(markdown: &str) -> Vec<String> {
     let mut urls = Vec::new();
@@ -119,119 +104,7 @@ pub fn count_words(markdown: &str) -> usize {
 }
 
 pub fn extract_tags(markdown: &str) -> Vec<String> {
-    let mut tags = Vec::new();
-    let mut push_unique = |raw: &str| {
-        let cleaned = raw
-            .trim()
-            .trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';'))
-            .trim_start_matches('#');
-        if cleaned.is_empty()
-            || !cleaned
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/'))
-            || cleaned.chars().all(|c| c.is_ascii_digit())
-        {
-            return;
-        }
-        if !tags.iter().any(|existing: &String| existing == cleaned) {
-            tags.push(cleaned.to_string());
-        }
-    };
-
-    let (frontmatter, body) = split_frontmatter(markdown);
-    if let Some(fm) = frontmatter {
-        let mut in_tags_list = false;
-        for line in fm.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("tags:") {
-                let rest = rest.trim();
-                if rest.is_empty() {
-                    in_tags_list = true;
-                } else if rest.starts_with('[') && rest.ends_with(']') {
-                    in_tags_list = false;
-                    for item in rest[1..rest.len() - 1].split(',') {
-                        push_unique(item);
-                    }
-                } else {
-                    in_tags_list = false;
-                    for item in rest.split([',', ' ']) {
-                        push_unique(item);
-                    }
-                }
-            } else if in_tags_list {
-                if let Some(item) = trimmed.strip_prefix("- ") {
-                    push_unique(item);
-                } else if !trimmed.is_empty() {
-                    in_tags_list = false;
-                }
-            }
-        }
-    }
-
-    let mut in_fence = false;
-    let mut fence_marker = "";
-    for line in body.lines() {
-        let trimmed_start = line.trim_start();
-        if let Some(marker) = ["```", "~~~"]
-            .into_iter()
-            .find(|m| trimmed_start.starts_with(m))
-        {
-            if !in_fence {
-                in_fence = true;
-                fence_marker = marker;
-            } else if trimmed_start.starts_with(fence_marker) {
-                in_fence = false;
-                fence_marker = "";
-            }
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-
-        let mut in_inline_code = false;
-        let chars: Vec<(usize, char)> = line.char_indices().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            let (byte_idx, ch) = chars[i];
-            if ch == '`' {
-                in_inline_code = !in_inline_code;
-                i += 1;
-                continue;
-            }
-            if !in_inline_code && ch == '#' {
-                let prev_is_boundary = i == 0 || {
-                    let prev = chars[i - 1].1;
-                    prev.is_whitespace() || matches!(prev, '(' | '[' | '{' | ',' | ';')
-                };
-                if prev_is_boundary {
-                    let start = byte_idx + ch.len_utf8();
-                    let mut end_i = i + 1;
-                    while end_i < chars.len() {
-                        let c = chars[end_i].1;
-                        if c.is_alphanumeric() || matches!(c, '-' | '_' | '/') {
-                            end_i += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if end_i > i + 1 {
-                        let end = if end_i < chars.len() {
-                            chars[end_i].0
-                        } else {
-                            line.len()
-                        };
-                        push_unique(&line[start..end]);
-                        i = end_i;
-                        continue;
-                    }
-                }
-            }
-            i += 1;
-        }
-    }
-
-    tags
+    open_notes_core::markdown::extract_tags(markdown).display
 }
 
 pub fn apply_markdown_format(
@@ -338,54 +211,8 @@ fn clamp_char_boundary(s: &str, raw: usize) -> usize {
     idx
 }
 
-fn split_frontmatter(markdown: &str) -> (Option<&str>, &str) {
-    let normalized_start = markdown
-        .strip_prefix("---\n")
-        .or_else(|| markdown.strip_prefix("---\r\n"));
-    let Some(after_open) = normalized_start else {
-        return (None, markdown);
-    };
-    if let Some(close_pos) = after_open.find("\n---") {
-        let after_close = &after_open[close_pos + 4..];
-        let body = after_close
-            .strip_prefix('\n')
-            .or_else(|| after_close.strip_prefix("\r\n"))
-            .unwrap_or(after_close);
-        (Some(&after_open[..close_pos]), body)
-    } else {
-        (None, markdown)
-    }
-}
-
 pub fn strip_frontmatter(markdown: &str) -> &str {
-    split_frontmatter(markdown).1
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push((hi << 4) | lo);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    open_notes_core::markdown::strip_frontmatter(markdown)
 }
 
 #[cfg(test)]

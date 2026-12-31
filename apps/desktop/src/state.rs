@@ -5,11 +5,27 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use open_notes_core::error::CoreError;
-use open_notes_core::index::{SearchResult, VaultIndex};
+use open_notes_core::index::{
+    resolve_link_action_without_index, BacklinkGroup, LinkResolution, LinkTargetInput,
+    SearchResult, TagTreeNode, VaultIndex,
+};
+use open_notes_core::markdown::{
+    extract_links, extract_relative_markdown_targets, is_markdown_note_href, link_at_offset,
+    LinkKind, NotePropertyEntry,
+};
 use open_notes_core::recent::{RecentVault, RecentVaultsStore};
+use open_notes_core::rewrite::{move_entry_with_rewrites, rename_entry_with_rewrites};
 use open_notes_core::trash::{OsTrashProvider, TrashProvider};
 use open_notes_core::vault::{EntryKind, TreeEntry, Vault, VaultConfig};
 use rune::{ClipboardContent, FileDialogOptions, Image, ImageCache, TextEdit, Tx, WakeKey, Waker};
+
+pub const WIKILINK_URL_PREFIX: &str = "opennotes-wikilink:";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewLinkInfo {
+    pub is_resolved: bool,
+    pub tooltip: String,
+}
 
 use crate::config::{
     config_dir, recent_vaults_store, AccentColor, AppFontFamily, AppPreferences, PreferencesStore,
@@ -34,6 +50,8 @@ pub enum PaletteCommand {
     ToggleEditorMode,
     SaveNote,
     ToggleSidebar,
+    ToggleBacklinksPanel,
+    FollowLinkAtCursor,
     VaultSettings,
     SwitchOpenVault,
     ThemeLight,
@@ -87,6 +105,18 @@ pub const ALL_PALETTE_COMMANDS: &[PaletteCommandDef] = &[
         id: "toggle-sidebar",
         label: "Toggle Sidebar",
         shortcut_hint: Some("Ctrl/Cmd+\\"),
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::ToggleBacklinksPanel,
+        id: "toggle-backlinks-panel",
+        label: "Toggle Backlinks Panel",
+        shortcut_hint: Some("Ctrl/Cmd+Shift+B"),
+    },
+    PaletteCommandDef {
+        command: PaletteCommand::FollowLinkAtCursor,
+        id: "follow-link-at-cursor",
+        label: "Follow Link at Cursor",
+        shortcut_hint: Some("Ctrl/Cmd+Enter"),
     },
     PaletteCommandDef {
         command: PaletteCommand::VaultSettings,
@@ -357,6 +387,12 @@ pub struct AppState {
     pub inline_action: InlineTreeAction,
     pub context_menu: Option<ContextMenuState>,
     pub active_modal: ActiveModal,
+    pub active_properties: Vec<NotePropertyEntry>,
+    pub active_backlinks: Vec<BacklinkGroup>,
+    pub vault_tags: Vec<TagTreeNode>,
+    pub collapsed_tag_nodes: HashSet<String>,
+    pub status_notice: Option<String>,
+    pub link_revision: u64,
     pub error: Option<AppError>,
     pub system_dark: bool,
     waker: Option<Waker>,
@@ -411,6 +447,12 @@ impl AppState {
             inline_action: InlineTreeAction::None,
             context_menu: None,
             active_modal: ActiveModal::None,
+            active_properties: Vec::new(),
+            active_backlinks: Vec::new(),
+            vault_tags: Vec::new(),
+            collapsed_tag_nodes: HashSet::new(),
+            status_notice: None,
+            link_revision: 0,
             error: None,
             system_dark,
             waker: None,
@@ -640,8 +682,11 @@ impl AppState {
         self.inline_action = InlineTreeAction::None;
         self.context_menu = None;
         self.active_modal = ActiveModal::None;
+        self.collapsed_tag_nodes.clear();
+        self.status_notice = None;
         self.loaded_images.clear();
         self.error = None;
+        self.refresh_inspector_data();
         true
     }
 
@@ -747,7 +792,9 @@ impl AppState {
                 self.expand_ancestors(&doc.relative_path);
                 self.loaded_images.clear();
                 self.preload_active_images();
+                self.status_notice = None;
                 self.error = None;
+                self.refresh_inspector_data();
                 true
             }
             Err(e) => {
@@ -762,6 +809,8 @@ impl AppState {
             return;
         }
         self.save_status = SaveStatus::Unsaved;
+        self.status_notice = None;
+        self.link_revision = self.link_revision.wrapping_add(1);
         self.autosave_due_at = Some(tx.clock() + AUTOSAVE_DELAY_SECS);
         tx.wake_after_key(AUTOSAVE_WAKE, AUTOSAVE_DELAY);
     }
@@ -817,6 +866,7 @@ impl AppState {
                 }
                 self.preload_active_images();
                 self.index_upsert(&rel);
+                self.refresh_inspector_data();
                 true
             }
             Err(e) => {
@@ -980,7 +1030,9 @@ impl AppState {
                         self.focused_tree_path = Some(created_path.clone());
                         self.index_upsert(&created_path);
                         self.loaded_images.clear();
+                        self.status_notice = None;
                         self.error = None;
+                        self.refresh_inspector_data();
                         if let Some(tx) = tx_opt {
                             tx.focus_when_shown("note-editor", true);
                         }
@@ -1024,39 +1076,29 @@ impl AppState {
                 }
             }
             InlineTreeAction::Rename {
-                target_path,
-                kind,
-                input,
-                ..
+                target_path, input, ..
             } => {
                 let old_path = target_path.clone();
-                let entry_kind = *kind;
                 let new_name = input.text.trim().to_string();
 
-                let affects_active = self
-                    .active_note
-                    .as_ref()
-                    .is_some_and(|n| path_affected(&n.relative_path, &old_path));
-                if affects_active && !self.flush_save(tx_opt.as_deref_mut()) {
+                // Always flush any unsaved edits in the active Note before link rewriting runs.
+                if !self.flush_save(tx_opt.as_deref_mut()) {
                     return;
                 }
 
                 let renamed = match &self.vault {
-                    Some(v) => v.rename_entry(&old_path, &new_name),
+                    Some(v) => {
+                        rename_entry_with_rewrites(v, self.index.as_mut(), &old_path, &new_name)
+                    }
                     None => return,
                 };
                 match renamed {
-                    Ok(loc) => {
-                        self.remap_paths_after_change(&old_path, &loc.relative_path, entry_kind);
+                    Ok(outcome) => {
+                        let new_path = outcome.location.relative_path.clone();
                         self.inline_action = InlineTreeAction::None;
-                        self.refresh_tree();
-                        self.index_scan();
-                        self.focused_tree_path = Some(loc.relative_path.clone());
-                        self.loaded_images.clear();
-                        self.preload_active_images();
-                        self.error = None;
+                        self.apply_rewrite_outcome(&old_path, outcome);
                         if let Some(tx) = tx_opt {
-                            tx.focus_when_shown(format!("tree-row-{}", loc.relative_path), true);
+                            tx.focus_when_shown(format!("tree-row-{new_path}"), true);
                         }
                     }
                     Err(e) => {
@@ -1140,31 +1182,27 @@ impl AppState {
             _ => return,
         };
 
-        let affects_active = self
-            .active_note
-            .as_ref()
-            .is_some_and(|n| path_affected(&n.relative_path, &target_path));
-        if affects_active && !self.flush_save(tx) {
+        // Always flush any unsaved edits in the active Note before link rewriting runs.
+        if !self.flush_save(tx) {
             return;
         }
 
         let moved = match &self.vault {
-            Some(v) => v.move_entry(&target_path, dest_folder.as_deref()),
+            Some(v) => move_entry_with_rewrites(
+                v,
+                self.index.as_mut(),
+                &target_path,
+                dest_folder.as_deref(),
+            ),
             None => return,
         };
         match moved {
-            Ok(loc) => {
-                self.remap_paths_after_change(&target_path, &loc.relative_path, loc.kind);
+            Ok(outcome) => {
                 if let Some(dest) = &dest_folder {
                     self.expanded_folders.insert(dest.clone());
                 }
                 self.active_modal = ActiveModal::None;
-                self.refresh_tree();
-                self.index_scan();
-                self.focused_tree_path = Some(loc.relative_path);
-                self.loaded_images.clear();
-                self.preload_active_images();
-                self.error = None;
+                self.apply_rewrite_outcome(&target_path, outcome);
             }
             Err(e) => {
                 if let ActiveModal::MoveEntry { error, .. } = &mut self.active_modal {
@@ -1239,7 +1277,9 @@ impl AppState {
                 } else {
                     self.index_scan();
                 }
+                self.status_notice = None;
                 self.error = None;
+                self.refresh_inspector_data();
             }
             Err(CoreError::TrashUnavailable(msg)) if !permanent => {
                 if let ActiveModal::DeleteConfirm {
@@ -1312,6 +1352,7 @@ impl AppState {
                 self.refresh_tree();
                 self.index_scan();
                 self.error = None;
+                self.refresh_inspector_data();
             }
             Err(e) => {
                 if let ActiveModal::Settings { error, .. } = &mut self.active_modal {
@@ -1397,9 +1438,11 @@ impl AppState {
             Ok(Some(new_idx)) => {
                 self.index = Some(new_idx);
                 self.index_error = None;
+                self.refresh_inspector_data();
             }
             Ok(None) => {
                 self.index_error = None;
+                self.refresh_inspector_data();
             }
             Err(e) => {
                 let msg = self.record_index_error(e);
@@ -1417,6 +1460,10 @@ impl AppState {
     }
 
     pub fn open_quick_switcher(&mut self, tx: Option<&mut Tx>) {
+        self.open_quick_switcher_with_query("", tx);
+    }
+
+    pub fn open_quick_switcher_with_query(&mut self, initial_query: &str, tx: Option<&mut Tx>) {
         if self.vault.is_none() {
             return;
         }
@@ -1424,14 +1471,248 @@ impl AppState {
         self.vault_switcher_open = false;
         self.theme_dropdown_open = false;
         self.inline_action = InlineTreeAction::None;
-        let results = self.search_index_query("");
+        let results = self.search_index_query(initial_query);
+        let mut query_edit = TextEdit::new(initial_query);
+        let end = query_edit.text.len();
+        query_edit.set_selection(end, end);
         self.active_modal = ActiveModal::QuickSwitcher {
-            query: Box::new(TextEdit::new("")),
+            query: Box::new(query_edit),
             results,
             selected_index: 0,
         };
         if let Some(tx) = tx {
             tx.focus_when_shown("input-quick-switcher", true);
+        }
+    }
+
+    pub fn toggle_inspector(&mut self) {
+        self.preferences.inspector_open = !self.preferences.inspector_open;
+        let _ = self.prefs_store.save(&self.preferences);
+        if self.preferences.inspector_open {
+            self.refresh_inspector_data();
+        }
+    }
+
+    pub fn toggle_tag_node(&mut self, full_tag: &str) {
+        if !self.collapsed_tag_nodes.remove(full_tag) {
+            self.collapsed_tag_nodes.insert(full_tag.to_string());
+        }
+    }
+
+    pub fn refresh_inspector_data(&mut self) {
+        self.link_revision = self.link_revision.wrapping_add(1);
+        let Some(index) = &self.index else {
+            self.active_properties.clear();
+            self.active_backlinks.clear();
+            self.vault_tags.clear();
+            return;
+        };
+
+        self.vault_tags = index.list_tag_tree().unwrap_or_default();
+        if let Some(active) = &self.active_note {
+            self.active_properties = index
+                .get_note_properties(&active.relative_path)
+                .unwrap_or_default();
+            self.active_backlinks = index
+                .get_backlinks(&active.relative_path)
+                .unwrap_or_default();
+        } else {
+            self.active_properties.clear();
+            self.active_backlinks.clear();
+        }
+    }
+
+    pub fn compute_preview_link_map(&self) -> HashMap<String, PreviewLinkInfo> {
+        let mut map = HashMap::new();
+        let (Some(vault), Some(active)) = (&self.vault, &self.active_note) else {
+            return map;
+        };
+        let source_path = &active.relative_path;
+
+        for link in extract_links(&self.editor.text) {
+            if link.kind == LinkKind::Wikilink {
+                let target_with_heading = match &link.heading {
+                    Some(h) => format!("{}#{h}", link.raw_target),
+                    None => link.raw_target.clone(),
+                };
+                let url_key = format!("{WIKILINK_URL_PREFIX}{target_with_heading}");
+                let input = LinkTargetInput::Wikilink(target_with_heading);
+                if let Some(info) = self.build_preview_link_info(vault, source_path, &input) {
+                    map.insert(url_key, info);
+                }
+            }
+        }
+
+        for span in extract_relative_markdown_targets(&self.editor.text) {
+            if span.is_image || !is_markdown_note_href(&span.decoded_path) {
+                continue;
+            }
+            let input = LinkTargetInput::MarkdownHref(span.raw_href.clone());
+            if let Some(info) = self.build_preview_link_info(vault, source_path, &input) {
+                map.insert(span.raw_href, info);
+            }
+        }
+
+        map
+    }
+
+    fn build_preview_link_info(
+        &self,
+        vault: &Vault,
+        source_path: &str,
+        input: &LinkTargetInput,
+    ) -> Option<PreviewLinkInfo> {
+        let resolution = match &self.index {
+            Some(idx) => idx.resolve_link_action(vault, source_path, input),
+            None => resolve_link_action_without_index(vault, source_path, input),
+        };
+        match resolution {
+            LinkResolution::OpenExisting(path) => Some(PreviewLinkInfo {
+                is_resolved: true,
+                tooltip: path,
+            }),
+            LinkResolution::CreateNote(path) => Some(PreviewLinkInfo {
+                is_resolved: false,
+                tooltip: format!("Create Note: {path}"),
+            }),
+            LinkResolution::OpenExternal(url) => Some(PreviewLinkInfo {
+                is_resolved: true,
+                tooltip: url,
+            }),
+            LinkResolution::Invalid(reason) => Some(PreviewLinkInfo {
+                is_resolved: false,
+                tooltip: format!("Invalid link: {reason}"),
+            }),
+        }
+    }
+
+    pub fn follow_preview_link(&mut self, url: &str, tx: Option<&mut Tx>) {
+        let input = if let Some(raw_wiki) = url.strip_prefix(WIKILINK_URL_PREFIX) {
+            LinkTargetInput::Wikilink(raw_wiki.to_string())
+        } else {
+            LinkTargetInput::MarkdownHref(url.to_string())
+        };
+        self.follow_link_target(&input, tx);
+    }
+
+    pub fn follow_link_at_cursor(&mut self, tx: Option<&mut Tx>) {
+        if self.active_note.is_none() {
+            return;
+        }
+        let offset = self.editor.focus.min(self.editor.text.len());
+        let Some(link) = link_at_offset(&self.editor.text, offset) else {
+            return;
+        };
+        let input = match link.kind {
+            LinkKind::Wikilink => {
+                let target = match &link.heading {
+                    Some(h) => format!("{}#{h}", link.raw_target),
+                    None => link.raw_target,
+                };
+                LinkTargetInput::Wikilink(target)
+            }
+            LinkKind::MarkdownRelative => {
+                let href = match &link.heading {
+                    Some(h) => format!("{}#{h}", link.raw_target),
+                    None => link.raw_target,
+                };
+                LinkTargetInput::MarkdownHref(href)
+            }
+        };
+        self.follow_link_target(&input, tx);
+    }
+
+    pub fn follow_link_target(&mut self, input: &LinkTargetInput, mut tx: Option<&mut Tx>) {
+        let (Some(vault), Some(active)) = (self.vault.clone(), self.active_note.clone()) else {
+            return;
+        };
+        let resolution = match &self.index {
+            Some(idx) => idx.resolve_link_action(&vault, &active.relative_path, input),
+            None => resolve_link_action_without_index(&vault, &active.relative_path, input),
+        };
+
+        match resolution {
+            LinkResolution::OpenExisting(target_path) => {
+                self.select_note(&target_path, tx);
+            }
+            LinkResolution::CreateNote(target_path) => {
+                if !self.flush_save(tx.as_deref_mut()) {
+                    return;
+                }
+                match vault.create_note_at_path(&target_path) {
+                    Ok(doc) => {
+                        self.expand_ancestors(&doc.relative_path);
+                        self.refresh_tree();
+                        self.index_upsert(&doc.relative_path);
+                        let path = doc.relative_path;
+                        let opened = self.select_note(&path, tx.as_deref_mut());
+                        if opened {
+                            if let Some(tx_ref) = tx {
+                                tx_ref.focus_when_shown("note-editor", true);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.set_error(e.to_string(), false);
+                    }
+                }
+            }
+            LinkResolution::OpenExternal(url) => {
+                if let Some(tx_ref) = tx {
+                    if let Err(e) = tx_ref.open_url(&url) {
+                        self.set_error(format!("Could not open URL: {e}"), false);
+                    }
+                }
+            }
+            LinkResolution::Invalid(reason) => {
+                self.set_error(reason, false);
+            }
+        }
+    }
+
+    fn apply_rewrite_outcome(
+        &mut self,
+        old_path: &str,
+        outcome: open_notes_core::rewrite::RewriteEntryOutcome,
+    ) {
+        let loc = outcome.location;
+        let rewrite = outcome.rewrite;
+        self.remap_paths_after_change(old_path, &loc.relative_path, loc.kind);
+        self.reload_active_note_if_rewritten(&rewrite.rewritten_paths);
+        self.refresh_tree();
+        if self.index.is_none() {
+            self.index_scan();
+        }
+        self.focused_tree_path = Some(loc.relative_path);
+        self.loaded_images.clear();
+        self.preload_active_images();
+        self.status_notice = format_rewrite_notice(rewrite.updated_links, rewrite.updated_notes);
+        self.error = None;
+        self.refresh_inspector_data();
+    }
+
+    fn reload_active_note_if_rewritten(&mut self, rewritten_paths: &[String]) {
+        let (Some(vault), Some(active)) = (&self.vault, &self.active_note) else {
+            return;
+        };
+        if !rewritten_paths.iter().any(|p| p == &active.relative_path) {
+            return;
+        }
+        let path = active.relative_path.clone();
+        if let Ok(doc) = vault.read_note(&path) {
+            let (lf_text, uses_crlf) = split_crlf(&doc.content);
+            let prev_anchor = self.editor.anchor.min(lf_text.len());
+            let prev_focus = self.editor.focus.min(lf_text.len());
+            self.editor = new_note_editor(&lf_text);
+            self.editor.set_selection(prev_anchor, prev_focus);
+            self.save_status = SaveStatus::Saved;
+            self.autosave_due_at = None;
+            self.active_note = Some(ActiveNote {
+                relative_path: doc.relative_path,
+                name: doc.name,
+                uses_crlf,
+                last_saved_content: doc.content,
+            });
         }
     }
 
@@ -1465,6 +1746,57 @@ impl AppState {
         {
             *slot = results;
             *selected_index = 0;
+        }
+    }
+
+    pub fn toggle_quick_switcher_tag(&mut self, tag: &str, tx: Option<&mut Tx>) {
+        let tag_lower = tag.to_lowercase();
+        let updated_query = match &self.active_modal {
+            ActiveModal::QuickSwitcher { query, .. } => {
+                let tokens: Vec<&str> = query.text.split_whitespace().collect();
+                let mut removed = false;
+                let mut kept: Vec<&str> = Vec::with_capacity(tokens.len());
+                for tok in tokens {
+                    let is_match = tok
+                        .strip_prefix('#')
+                        .or_else(|| {
+                            (tok.len() > 4 && tok[..4].eq_ignore_ascii_case("tag:"))
+                                .then(|| &tok[4..])
+                        })
+                        .is_some_and(|t| t.eq_ignore_ascii_case(&tag_lower));
+                    if is_match {
+                        removed = true;
+                    } else {
+                        kept.push(tok);
+                    }
+                }
+                if removed {
+                    kept.join(" ")
+                } else if kept.is_empty() {
+                    format!("#{tag_lower} ")
+                } else {
+                    format!("#{tag_lower} {}", kept.join(" "))
+                }
+            }
+            _ => return,
+        };
+
+        let results = self.search_index_query(&updated_query);
+        if let ActiveModal::QuickSwitcher {
+            query,
+            results: slot,
+            selected_index,
+        } = &mut self.active_modal
+        {
+            let mut next_edit = TextEdit::new(&updated_query);
+            let end = next_edit.text.len();
+            next_edit.set_selection(end, end);
+            **query = next_edit;
+            *slot = results;
+            *selected_index = 0;
+        }
+        if let Some(tx) = tx {
+            tx.focus("input-quick-switcher", true);
         }
     }
 
@@ -1529,9 +1861,13 @@ impl AppState {
                 | PaletteCommand::NewNote
                 | PaletteCommand::NewFolder
                 | PaletteCommand::ToggleSidebar
+                | PaletteCommand::ToggleBacklinksPanel
                 | PaletteCommand::VaultSettings
                 | PaletteCommand::RebuildIndex => has_vault,
                 PaletteCommand::ToggleEditorMode | PaletteCommand::SaveNote => has_note,
+                PaletteCommand::FollowLinkAtCursor => {
+                    has_note && matches!(self.editor_mode, EditorMode::Source | EditorMode::Split)
+                }
                 PaletteCommand::SwitchOpenVault
                 | PaletteCommand::ThemeLight
                 | PaletteCommand::ThemeDark
@@ -1605,6 +1941,12 @@ impl AppState {
             }
             PaletteCommand::ToggleSidebar => {
                 self.sidebar_open = !self.sidebar_open;
+            }
+            PaletteCommand::ToggleBacklinksPanel => {
+                self.toggle_inspector();
+            }
+            PaletteCommand::FollowLinkAtCursor => {
+                self.follow_link_at_cursor(Some(tx));
             }
             PaletteCommand::VaultSettings => self.open_vault_settings(),
             PaletteCommand::SwitchOpenVault => {
@@ -1822,6 +2164,17 @@ impl Default for AppState {
 
 fn new_note_editor(initial: &str) -> TextEdit {
     TextEdit::new(initial).with_return_inserts_newline(true)
+}
+
+fn format_rewrite_notice(updated_links: usize, updated_notes: usize) -> Option<String> {
+    if updated_links == 0 {
+        return None;
+    }
+    let link_word = if updated_links == 1 { "link" } else { "links" };
+    let note_word = if updated_notes == 1 { "Note" } else { "Notes" };
+    Some(format!(
+        "Updated {updated_links} {link_word} in {updated_notes} {note_word}"
+    ))
 }
 
 pub fn parent_of(relative_path: &str) -> Option<String> {
