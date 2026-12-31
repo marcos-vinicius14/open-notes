@@ -1,6 +1,7 @@
 pub mod editor;
 pub mod file_tree;
 pub mod icons;
+pub mod inspector;
 pub mod modals;
 pub mod sidebar;
 pub mod status_bar;
@@ -37,6 +38,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             &kit,
             &md_style,
         ));
+
+        if s.preferences.inspector_open {
+            main_row = main_row
+                .child(el().w(1.0).h_full().fill(pal.border_subtle))
+                .child(inspector::inspector_panel(s, &pal, &kit));
+        }
 
         col()
             .key("app-shell")

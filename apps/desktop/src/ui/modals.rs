@@ -1,3 +1,4 @@
+use open_notes_core::index::TagTreeNode;
 use open_notes_core::vault::EntryKind;
 use rune::{col, el, row, text, text_input, Color, Cursor, El, Icon, ScrollSpec, Tx};
 use rune_kit::Kit;
@@ -432,7 +433,7 @@ pub fn render_active_modal(
                 }
             }
 
-            let card = col()
+            let mut card = col()
                 .gap(12.0)
                 .w_full()
                 .child(
@@ -444,7 +445,10 @@ pub fn render_active_modal(
                     text_input(query, kit.ty.body)
                         .key("input-quick-switcher")
                         .label("Search notes")
-                        .placeholder("Search notes by title, path, or content…", pal.text_muted)
+                        .placeholder(
+                            "Search notes by title, path, content, or #tag…",
+                            pal.text_muted,
+                        )
                         .single_line()
                         .w_full()
                         .px(10.0)
@@ -464,14 +468,66 @@ pub fn render_active_modal(
                         .on_submit(|state: &mut AppState, tx| {
                             state.confirm_quick_switcher(Some(tx));
                         }),
-                )
-                .child(
-                    col()
-                        .max_h(320.0)
-                        .w_full()
-                        .scroll(ScrollSpec::default())
-                        .child(list),
                 );
+
+            let flat_tags = collect_flat_tags(&s.vault_tags, 16);
+            if !flat_tags.is_empty() {
+                let mut chips = row().key("qs-tag-filters").gap(6.0).flex_wrap().w_full();
+                for (full_tag, count) in flat_tags {
+                    let active = query_has_tag(&query.text, &full_tag);
+                    let tag_for_click = full_tag.clone();
+                    chips = chips.child(
+                        el().key(format!("qs-tag-chip-{full_tag}"))
+                            .role("button")
+                            .label(format!("Filter by #{full_tag}"))
+                            .focusable(true)
+                            .focus_ring(2.0, 0.0, pal.accent)
+                            .px(8.0)
+                            .py(3.0)
+                            .radius(12.0)
+                            .fill(if active {
+                                pal.accent_subtle
+                            } else {
+                                pal.bg_code
+                            })
+                            .border(
+                                1.0,
+                                if active {
+                                    pal.accent
+                                } else {
+                                    pal.border_subtle
+                                },
+                            )
+                            .hover(if active {
+                                pal.accent_subtle
+                            } else {
+                                pal.bg_hover
+                            })
+                            .cursor(Cursor::Pointer)
+                            .child(
+                                text(format!("#{full_tag} ({count})"))
+                                    .font(kit.ty.small)
+                                    .color(if active {
+                                        pal.accent
+                                    } else {
+                                        pal.text_secondary
+                                    }),
+                            )
+                            .on_press(move |state: &mut AppState, tx: &mut Tx| {
+                                state.toggle_quick_switcher_tag(&tag_for_click, Some(tx));
+                            }),
+                    );
+                }
+                card = card.child(chips);
+            }
+
+            card = card.child(
+                col()
+                    .max_h(320.0)
+                    .w_full()
+                    .scroll(ScrollSpec::default())
+                    .child(list),
+            );
 
             Some(modal_overlay("modal-quick-switcher", pal, card))
         }
@@ -1612,4 +1668,27 @@ fn settings_about_panel(pal: &CajueiroPalette, kit: &Kit) -> El {
                         .color(pal.text_muted),
                 ),
         )
+}
+
+fn collect_flat_tags(nodes: &[TagTreeNode], limit: usize) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    fn visit(nodes: &[TagTreeNode], out: &mut Vec<(String, usize)>, limit: usize) {
+        for node in nodes {
+            if out.len() >= limit {
+                return;
+            }
+            out.push((node.full_tag.clone(), node.note_count));
+            visit(&node.children, out, limit);
+        }
+    }
+    visit(nodes, &mut out, limit);
+    out
+}
+
+fn query_has_tag(query: &str, full_tag: &str) -> bool {
+    query.split_whitespace().any(|tok| {
+        tok.strip_prefix('#')
+            .or_else(|| (tok.len() > 4 && tok[..4].eq_ignore_ascii_case("tag:")).then(|| &tok[4..]))
+            .is_some_and(|t| t.eq_ignore_ascii_case(full_tag))
+    })
 }

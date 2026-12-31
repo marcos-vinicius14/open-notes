@@ -102,6 +102,32 @@ pub fn status_bar(
                 }),
         );
 
+    let mut center_row = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .px(14.0)
+        .gap(12.0)
+        .center_y()
+        .child(
+            text(summary)
+                .key("status-summary")
+                .font(kit.ty.small)
+                .color(pal.text_muted)
+                .grow(1.0),
+        );
+
+    if let Some(notice) = &s.status_notice {
+        center_row = center_row.child(
+            text(notice.clone())
+                .key("status-notice")
+                .font(kit.ty.small)
+                .color(pal.leaf),
+        );
+    }
+
+    center_row = center_row.child(zoom_controls);
+
     row()
         .key("status-bar")
         .w_full()
@@ -110,20 +136,5 @@ pub fn status_bar(
         .fill(pal.bg_sidebar)
         .child(left_segment)
         .child(el().w(1.0).h_full().fill(pal.border_subtle))
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .px(14.0)
-                .center_y()
-                .child(
-                    text(summary)
-                        .key("status-summary")
-                        .font(kit.ty.small)
-                        .color(pal.text_muted)
-                        .grow(1.0),
-                )
-                .child(zoom_controls),
-        )
+        .child(center_row)
 }

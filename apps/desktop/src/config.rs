@@ -181,6 +181,8 @@ pub struct AppPreferences {
     pub interface_scale: u16,
     #[serde(default = "default_true")]
     pub show_breadcrumbs: bool,
+    #[serde(default)]
+    pub inspector_open: bool,
 }
 
 impl Default for AppPreferences {
@@ -196,6 +198,7 @@ impl Default for AppPreferences {
             font_size: DEFAULT_FONT_SIZE,
             interface_scale: DEFAULT_INTERFACE_SCALE,
             show_breadcrumbs: true,
+            inspector_open: false,
         }
     }
 }
@@ -203,8 +206,10 @@ impl Default for AppPreferences {
 impl AppPreferences {
     pub fn reset_appearance_defaults(&mut self) {
         let last_system_dark = self.last_system_dark;
+        let inspector_open = self.inspector_open;
         *self = Self {
             last_system_dark,
+            inspector_open,
             ..Self::default()
         };
     }
@@ -399,6 +404,7 @@ mod tests {
             font_size: 16,
             interface_scale: 115,
             show_breadcrumbs: false,
+            inspector_open: true,
         };
         store.save(&prefs).expect("save extended prefs");
         let loaded = store.load();
@@ -413,6 +419,7 @@ mod tests {
         assert_eq!(reset.font_size, 14);
         assert_eq!(reset.interface_scale, 100);
         assert!(reset.show_breadcrumbs);
+        assert!(reset.inspector_open);
         assert_eq!(reset.theme, ThemePreference::System);
         assert_eq!(reset.last_system_dark, Some(true));
     }
