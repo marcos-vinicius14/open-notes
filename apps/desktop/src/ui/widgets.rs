@@ -1,7 +1,7 @@
 use rune::{col, el, row, text, Color, Cursor, El, Icon, Tx};
 use rune_kit::Kit;
 
-use crate::state::{ActiveModal, AppState};
+use crate::state::{ActiveModal, AppState, ExternalConflict};
 use crate::theme::{c, CajueiroPalette};
 use crate::ui::icons::{svg_icon, BOOK_OPEN};
 
@@ -244,6 +244,81 @@ pub fn open_notes_mark(pal: &CajueiroPalette, _kit: &Kit, size: f32) -> El {
         .fill(pal.accent)
         .center()
         .child(svg_icon(&BOOK_OPEN, size * 0.56, pal.text_on_accent))
+}
+
+pub fn external_conflict_banner(s: &AppState, pal: &CajueiroPalette, kit: &Kit) -> Option<El> {
+    let conflict = s.external_conflict?;
+    let message = match conflict {
+        ExternalConflict::ModifiedOnDisk => {
+            "This Note changed on disk while you have unsaved edits. Autosave is paused."
+        }
+        ExternalConflict::DeletedOnDisk => {
+            "This Note was removed on disk while you have unsaved edits. Autosave is paused."
+        }
+    };
+
+    let mut bar = row()
+        .key("external-conflict-banner")
+        .role("alert")
+        .label(message)
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(10.0)
+        .center_y()
+        .fill(pal.accent_subtle)
+        .border(1.0, pal.sun)
+        .child(el().w(8.0).h(8.0).radius(4.0).fill(pal.sun))
+        .child(
+            text(message)
+                .key("external-conflict-message")
+                .font(kit.ty.small)
+                .color(pal.text_primary)
+                .grow(1.0),
+        );
+
+    let keep_local_btn = button(
+        "btn-conflict-keep-local",
+        "Keep Local",
+        pal,
+        kit,
+        true,
+        false,
+        |state, tx| {
+            state.resolve_conflict_keep_local(Some(tx));
+        },
+    );
+
+    match conflict {
+        ExternalConflict::ModifiedOnDisk => {
+            bar = bar
+                .child(button(
+                    "btn-conflict-reload",
+                    "Reload from Disk",
+                    pal,
+                    kit,
+                    false,
+                    false,
+                    |state, tx| {
+                        state.resolve_conflict_reload(Some(tx));
+                    },
+                ))
+                .child(keep_local_btn);
+        }
+        ExternalConflict::DeletedOnDisk => {
+            bar = bar.child(keep_local_btn).child(danger_button(
+                "btn-conflict-discard-close",
+                "Discard & Close",
+                pal,
+                kit,
+                |state, tx| {
+                    state.resolve_conflict_discard_close(Some(tx));
+                },
+            ));
+        }
+    }
+
+    Some(bar)
 }
 
 pub fn error_banner(s: &AppState, pal: &CajueiroPalette, kit: &Kit) -> Option<El> {

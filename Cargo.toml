@@ -18,6 +18,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 rusqlite = { version = "0.32", features = ["bundled"] }
 blake3 = "1"
 yaml-rust2 = "0.10"
+notify = "8"
 
 [profile.release]
 opt-level = "z"

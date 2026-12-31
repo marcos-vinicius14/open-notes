@@ -33,7 +33,7 @@ flowchart LR
 | 03 | [Note & Folder Management + Attachments](../.scratch/mvp/issues/03-note-folder-management-and-attachments.md) | Done | 02 | CRUD/Move/OS Trash for **Notes** and folders, Vim shortcuts, picker/drop/clipboard **Attachments** |
 | 04 | [Index, Search & Quick Switcher](../.scratch/mvp/issues/04-index-search-and-quick-switcher.md) | Done | 02 | Rebuildable FTS5 **Index**, search, Quick Switcher, Command Palette, **Protected Note** exclusion |
 | 05 | [Frontmatter, Tags, Wikilinks & Backlinks](../.scratch/mvp/issues/05-frontmatter-tags-links-backlinks.md) | Done | 03, 04 | **Frontmatter**, tags, link navigation, **Backlinks** panel, link rewriting on rename |
-| 06 | [Filesystem Watcher & Conflicts](../.scratch/mvp/issues/06-filesystem-watcher-and-conflicts.md) | Pending | 04 | Live sync with external edits, auto-reload, conflict banner |
+| 06 | [Filesystem Watcher & Conflicts](../.scratch/mvp/issues/06-filesystem-watcher-and-conflicts.md) | Done | 04 | Live sync with external edits, auto-reload, conflict banner |
 | 10 | [Native OS Installers & 0.0.1-beta Packaging](../.scratch/mvp/issues/10-native-os-installers-and-beta-release.md) | Pending | 05, 06 | Automated release workflow and native installers (`.deb`, `.AppImage`, `.dmg`, `.msi`) without `tooling` |
 
 ## Milestone: `v0.1.0` (Full MVP — Plugins & MCP)

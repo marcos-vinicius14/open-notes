@@ -347,6 +347,24 @@ impl Vault {
         atomic_write(&target, content.as_bytes())
     }
 
+    /// Atomically writes UTF-8 Markdown content to a Vault-relative Note path, safely creating
+    /// any missing non-hidden intermediate directories inside the Vault root.
+    pub fn write_note_creating_parents(
+        &self,
+        relative_path: &str,
+        content: &str,
+    ) -> Result<(), CoreError> {
+        let _ = self.resolve_note_path(relative_path)?;
+        if let Some(parent_rel) = parent_relative(relative_path) {
+            let folder_segs: Vec<String> = parent_rel
+                .split('/')
+                .map(validate_folder_segment)
+                .collect::<Result<Vec<_>, _>>()?;
+            let _ = self.ensure_folder_chain(&folder_segs, relative_path)?;
+        }
+        self.write_note(relative_path, content)
+    }
+
     /// Validates `raw_name`, appends `.md` if missing, and atomically creates an empty Note at the Vault root.
     pub fn create_note(&self, raw_name: &str) -> Result<NoteDocument, CoreError> {
         self.create_note_in(None, raw_name)
@@ -431,32 +449,7 @@ impl Vault {
             }
         }
 
-        let mut parent_dir = self.root.clone();
-        for seg in &clean_folders {
-            parent_dir.push(seg);
-            match fs::symlink_metadata(&parent_dir) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        let canonical = fs::canonicalize(&parent_dir)
-                            .map_err(|_| CoreError::InvalidPath(relative_path.clone()))?;
-                        if !canonical.starts_with(&self.root) || !canonical.is_dir() {
-                            return Err(CoreError::InvalidPath(relative_path));
-                        }
-                    } else if !meta.is_dir() {
-                        return Err(CoreError::InvalidPath(relative_path));
-                    }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    fs::create_dir(&parent_dir)?;
-                }
-                Err(err) => return Err(CoreError::Io(err)),
-            }
-        }
-        let canonical_parent = fs::canonicalize(&parent_dir)
-            .map_err(|_| CoreError::InvalidPath(relative_path.clone()))?;
-        if !canonical_parent.starts_with(&self.root) || !canonical_parent.is_dir() {
-            return Err(CoreError::InvalidPath(relative_path));
-        }
+        let canonical_parent = self.ensure_folder_chain(&clean_folders, &relative_path)?;
 
         let target = canonical_parent.join(&file_name);
         if fs::symlink_metadata(&target).is_ok() {
@@ -662,6 +655,40 @@ impl Vault {
             note_relative_path,
             source_path,
         )
+    }
+
+    fn ensure_folder_chain(
+        &self,
+        clean_folders: &[String],
+        relative_path: &str,
+    ) -> Result<PathBuf, CoreError> {
+        let mut parent_dir = self.root.clone();
+        for seg in clean_folders {
+            parent_dir.push(seg);
+            match fs::symlink_metadata(&parent_dir) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        let canonical = fs::canonicalize(&parent_dir)
+                            .map_err(|_| CoreError::InvalidPath(relative_path.to_string()))?;
+                        if !canonical.starts_with(&self.root) || !canonical.is_dir() {
+                            return Err(CoreError::InvalidPath(relative_path.to_string()));
+                        }
+                    } else if !meta.is_dir() {
+                        return Err(CoreError::InvalidPath(relative_path.to_string()));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    fs::create_dir(&parent_dir)?;
+                }
+                Err(err) => return Err(CoreError::Io(err)),
+            }
+        }
+        let canonical_parent = fs::canonicalize(&parent_dir)
+            .map_err(|_| CoreError::InvalidPath(relative_path.to_string()))?;
+        if !canonical_parent.starts_with(&self.root) || !canonical_parent.is_dir() {
+            return Err(CoreError::InvalidPath(relative_path.to_string()));
+        }
+        Ok(canonical_parent)
     }
 
     fn resolve_existing_folder(

@@ -8,6 +8,7 @@ pub mod recent;
 pub mod rewrite;
 pub mod trash;
 pub mod vault;
+pub mod watcher;
 
 /// Version of the core library.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

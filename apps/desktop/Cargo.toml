@@ -11,6 +11,7 @@ tooling = ["rune/tooling"]
 
 [dependencies]
 open-notes-core.workspace = true
+blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -76,4 +77,8 @@ required-features = ["tooling"]
 
 [[test]]
 name = "e2e_links_tags_backlinks"
+required-features = ["tooling"]
+
+[[test]]
+name = "e2e_watcher_and_conflicts"
 required-features = ["tooling"]

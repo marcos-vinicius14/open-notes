@@ -17,7 +17,8 @@ use crate::ui::icons::{
     LIST_ORDERED, PALETTE, PANEL_RIGHT, PAPERCLIP, SAVE, SIDEBAR_LEFT,
 };
 use crate::ui::widgets::{
-    button, error_banner, icon_button, icon_text_button, open_notes_mark, swatch_dots,
+    button, error_banner, external_conflict_banner, icon_button, icon_text_button, open_notes_mark,
+    swatch_dots,
 };
 
 pub fn editor_pane(
@@ -35,6 +36,10 @@ pub fn editor_pane(
         .fill(pal.bg_app)
         .child(editor_header(s, resolved_theme_id, pal, kit))
         .child(el().w_full().h(1.0).fill(pal.border_subtle));
+
+    if let Some(banner) = external_conflict_banner(s, pal, kit) {
+        pane = pane.child(banner);
+    }
 
     if let Some(banner) = error_banner(s, pal, kit) {
         pane = pane.child(banner);
@@ -86,10 +91,14 @@ fn editor_header(s: &AppState, resolved_theme_id: ThemeId, pal: &CajueiroPalette
         );
     }
     if s.active_note.is_some() {
-        let status_color = match s.save_status {
-            SaveStatus::Saved => pal.leaf,
-            SaveStatus::Unsaved | SaveStatus::Saving => pal.sun,
-            SaveStatus::Error => pal.text_error,
+        let status_color = if s.external_conflict.is_some() {
+            pal.sun
+        } else {
+            match s.save_status {
+                SaveStatus::Saved => pal.leaf,
+                SaveStatus::Unsaved | SaveStatus::Saving => pal.sun,
+                SaveStatus::Error => pal.text_error,
+            }
         };
         title_col = title_col.child(
             row()
