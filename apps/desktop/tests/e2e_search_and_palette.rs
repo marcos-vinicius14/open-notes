@@ -103,13 +103,13 @@ fn quick_switcher_command_palette_protected_exclusion_and_index_rebuild() {
         { "t": 3.76, "type": "type", "text": "Theme: Dark" },
         { "t": 4.30, "type": "key", "name": "Enter" },
 
-        // Execute "Toggle Editor Mode" from Command Palette
+        // Execute "Toggle Source Mode" from Command Palette
         { "t": 4.45, "type": "key", "name": "p", "cmd": true },
-        { "t": 4.60, "type": "type", "text": "Toggle Editor" },
+        { "t": 4.60, "type": "type", "text": "Toggle Source" },
         { "t": 5.15, "type": "key", "name": "Enter" },
-        { "t": 5.35, "type": "mark", "name": "preview-via-palette" },
+        { "t": 5.35, "type": "mark", "name": "source-via-palette" },
 
-        // Toggle back to Source mode
+        // Toggle back to Live Preview mode
         { "t": 5.45, "type": "key", "name": "e", "cmd": true },
 
         // Execute "Rebuild Search Index" from Command Palette
@@ -129,7 +129,7 @@ fn quick_switcher_command_palette_protected_exclusion_and_index_rebuild() {
         "search-and-palette-1",
         &script,
         455,
-        Some("mark:qs-empty,mark:qs-no-match,mark:qs-prefix,mark:qs-diacritics,mark:qs-body,mark:after-open-roadmap,mark:palette-open,mark:palette-no-match,mark:preview-via-palette,mark:after-escape-type"),
+        Some("mark:qs-empty,mark:qs-no-match,mark:qs-prefix,mark:qs-diacritics,mark:qs-body,mark:after-open-roadmap,mark:palette-open,mark:palette-no-match,mark:source-via-palette,mark:after-escape-type"),
         None,
     );
 
@@ -183,8 +183,11 @@ fn quick_switcher_command_palette_protected_exclusion_and_index_rebuild() {
     assert!(has_key(&palette_no_match, "palette-empty"));
     assert!(has_text(&palette_no_match, "No matching commands"));
 
-    let preview = load_tree(&env.tree_at_file(&tree_path, 8));
-    assert!(has_key(&preview, "note-preview"));
+    let source_mode = load_tree(&env.tree_at_file(&tree_path, 8));
+    assert!(
+        has_key(&source_mode, "btn-source-mode-badge"),
+        "Toggle Source Mode from Command Palette must activate Source Mode badge"
+    );
 
     let after_escape = load_tree(&env.tree_at_file(&tree_path, 9));
     assert!(!has_key(&after_escape, "modal-quick-switcher"));

@@ -77,3 +77,7 @@ required-features = ["tooling"]
 [[test]]
 name = "e2e_links_tags_backlinks"
 required-features = ["tooling"]
+
+[[test]]
+name = "e2e_live_preview"
+required-features = ["tooling"]

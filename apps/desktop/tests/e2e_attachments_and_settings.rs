@@ -88,11 +88,9 @@ fn vault_settings_and_attachments_picker_drop_clipboard_and_preview_snap() {
         { "t": 3.18, "type": "tap", "key": "note-editor" },
         { "t": 3.28, "type": "key", "name": "v", "cmd": true },
 
-        // Switch to Preview and capture software llvmpipe snapshot
-        { "t": 3.48, "type": "key", "name": "e", "cmd": true },
-        // Expand 'assets' folder to verify configured subfolder 'assets/media' is hidden
-        { "t": 3.65, "type": "tap", "key": "tree-row-assets" },
-        { "t": 3.78, "type": "mark", "name": "preview-ready" }
+        // Expand 'assets' folder (also unfocuses editor so attached images render inline in Live Preview)
+        { "t": 3.50, "type": "tap", "key": "tree-row-assets" },
+        { "t": 3.74, "type": "mark", "name": "preview-ready" }
     ]);
 
     let (_out, tree_path) = env.run_headless(
@@ -111,8 +109,8 @@ fn vault_settings_and_attachments_picker_drop_clipboard_and_preview_snap() {
 
     let preview_tree = load_tree(&env.tree_at_file(&tree_path, 1));
     assert!(
-        has_key(&preview_tree, "note-preview"),
-        "Preview must render after toggling mode"
+        has_key(&preview_tree, "note-editor") && has_key(&preview_tree, "live-image-0"),
+        "Live Preview must render inline local Attachment image widget"
     );
     assert!(
         has_key(&preview_tree, "tree-row-assets"),

@@ -1,7 +1,7 @@
 use open_notes_core::vault::EntryKind;
 use rune::{Key, KeyEvent, Tx};
 
-use crate::state::{parent_of, ActiveModal, AppState, EditorMode, InlineTreeAction};
+use crate::state::{parent_of, ActiveModal, AppState, InlineTreeAction};
 
 pub const FILE_TREE_SHORTCUTS: &[(&str, &str)] = &[
     ("j / Down", "Focus next entry"),
@@ -20,7 +20,7 @@ pub const GLOBAL_SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl/Cmd + P", "Open Command Palette"),
     ("Ctrl/Cmd + N", "New Note at Vault root"),
     ("Ctrl/Cmd + S", "Save active Note now"),
-    ("Ctrl/Cmd + E", "Toggle Source / Preview"),
+    ("Ctrl/Cmd + E", "Toggle Live Preview / Source Mode"),
     ("Ctrl/Cmd + \\", "Toggle sidebar"),
     ("Ctrl/Cmd + Shift + B", "Toggle Backlinks panel"),
     ("Ctrl/Cmd + Enter", "Follow Link at Cursor"),
@@ -98,7 +98,6 @@ pub fn handle_key_preview(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         && (ev.mods.ctrl || ev.mods.cmd)
         && !ev.mods.alt
         && s.active_note.is_some()
-        && matches!(s.editor_mode, EditorMode::Source | EditorMode::Split)
         && matches!(s.active_modal, ActiveModal::None)
         && matches!(s.inline_action, InlineTreeAction::None)
     {
@@ -111,10 +110,7 @@ pub fn handle_key_preview(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         return true;
     }
 
-    if ev.is_command('v')
-        && s.active_note.is_some()
-        && matches!(s.editor_mode, EditorMode::Source | EditorMode::Split)
-        && matches!(s.active_modal, ActiveModal::None)
+    if ev.is_command('v') && s.active_note.is_some() && matches!(s.active_modal, ActiveModal::None)
     {
         tx.read_clipboard(|state: &mut AppState, content, tx| {
             state.attach_clipboard_image(content, Some(tx));

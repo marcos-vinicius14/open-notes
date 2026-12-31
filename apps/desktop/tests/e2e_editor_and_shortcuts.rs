@@ -20,63 +20,67 @@ fn editor_modes_task_toggle_shortcuts_and_theme_persistence() {
         { "t": 0.10, "type": "tap", "key": "btn-welcome-open-vault" },
         { "t": 0.22, "type": "file-dialog", "paths": [vault_dir.to_string_lossy()] },
         { "t": 0.25, "type": "tap", "key": "tree-row-sample.md" },
-        { "t": 0.35, "type": "mark", "name": "source-initial" },
+        { "t": 0.38, "type": "mark", "name": "live-initial" },
 
-        // Toggle Source -> Preview via Cmd/Ctrl+E
-        { "t": 0.45, "type": "key", "name": "e", "cmd": true },
-        { "t": 0.60, "type": "mark", "name": "preview-mode" },
+        // Click task checkbox directly in Live Preview and verify it persists to disk
+        { "t": 0.48, "type": "tap", "key": "live-checkbox-0" },
+        { "t": 0.62, "type": "mark", "name": "task-toggled" },
 
-        // Click task checkbox in Preview and verify it persists to disk
-        { "t": 0.68, "type": "tap", "key": "control" },
-        { "t": 0.80, "type": "mark", "name": "task-toggled" },
+        // Toggle Live Preview -> Source Mode via Cmd/Ctrl+E
+        { "t": 0.70, "type": "key", "name": "e", "cmd": true },
+        { "t": 0.85, "type": "mark", "name": "source-mode" },
 
-        // Toggle back to Source via Cmd/Ctrl+E
-        { "t": 0.85, "type": "key", "name": "e", "cmd": true },
-        { "t": 1.00, "type": "mark", "name": "back-to-source" },
+        // Toggle back to Live Preview via Cmd/Ctrl+E
+        { "t": 0.92, "type": "key", "name": "e", "cmd": true },
+        { "t": 1.06, "type": "mark", "name": "back-to-live" },
 
         // Typing unmodified Vim/help characters inside the editor must not trigger shortcuts
-        { "t": 1.05, "type": "tap", "key": "note-editor" },
-        { "t": 1.15, "type": "type", "text": "jkd?" },
-        { "t": 1.45, "type": "key", "name": "s", "cmd": true },
-        { "t": 1.60, "type": "mark", "name": "after-typing" },
+        { "t": 1.12, "type": "tap", "key": "note-editor" },
+        { "t": 1.22, "type": "type", "text": "jkd?" },
+        { "t": 1.50, "type": "key", "name": "s", "cmd": true },
+        { "t": 1.65, "type": "mark", "name": "after-typing" },
 
         // Collapse and expand sidebar with Cmd/Ctrl+\
-        { "t": 1.65, "type": "key", "name": "\\", "cmd": true },
-        { "t": 1.85, "type": "mark", "name": "sidebar-hidden" },
-        { "t": 1.90, "type": "key", "name": "\\", "cmd": true },
-        { "t": 2.10, "type": "mark", "name": "sidebar-shown" },
+        { "t": 1.72, "type": "key", "name": "\\", "cmd": true },
+        { "t": 1.90, "type": "mark", "name": "sidebar-hidden" },
+        { "t": 1.96, "type": "key", "name": "\\", "cmd": true },
+        { "t": 2.14, "type": "mark", "name": "sidebar-shown" },
 
         // Select Open Notes (Default) from Theme dropdown popover and persist to preferences.json
-        { "t": 2.15, "type": "tap", "key": "btn-theme-dropdown" },
-        { "t": 2.25, "type": "tap", "key": "theme-option-open-notes-default" },
-        { "t": 2.38, "type": "mark", "name": "theme-light" },
+        { "t": 2.20, "type": "tap", "key": "btn-theme-dropdown" },
+        { "t": 2.30, "type": "tap", "key": "theme-option-open-notes-default" },
+        { "t": 2.42, "type": "mark", "name": "theme-light" },
 
         // Focus tree item and press '?' to open Keyboard Shortcuts modal, then Escape
-        { "t": 2.45, "type": "tap", "key": "tree-row-sample.md" },
-        { "t": 2.58, "type": "key", "name": "?" },
-        { "t": 2.75, "type": "mark", "name": "shortcuts-open" },
-        { "t": 2.80, "type": "key", "name": "Escape" },
-        { "t": 3.00, "type": "mark", "name": "shortcuts-closed" }
+        { "t": 2.50, "type": "tap", "key": "tree-row-sample.md" },
+        { "t": 2.62, "type": "key", "name": "?" },
+        { "t": 2.78, "type": "mark", "name": "shortcuts-open" },
+        { "t": 2.84, "type": "key", "name": "Escape" },
+        { "t": 3.04, "type": "mark", "name": "shortcuts-closed" }
     ]);
 
     let (_out, tree_path) = env.run_headless(
         "editor-shortcuts",
         &script,
-        198,
-        Some("mark:source-initial,mark:preview-mode,mark:after-typing,mark:sidebar-hidden,mark:sidebar-shown,mark:theme-light,mark:shortcuts-open,mark:shortcuts-closed"),
+        200,
+        Some("mark:live-initial,mark:source-mode,mark:back-to-live,mark:after-typing,mark:sidebar-hidden,mark:sidebar-shown,mark:theme-light,mark:shortcuts-open,mark:shortcuts-closed"),
         None,
     );
 
-    assert!(has_key(
-        &load_tree(&env.tree_at_file(&tree_path, 0)),
-        "note-editor"
-    ));
-    assert!(has_key(
-        &load_tree(&env.tree_at_file(&tree_path, 1)),
-        "note-preview"
-    ));
+    let live_initial = load_tree(&env.tree_at_file(&tree_path, 0));
+    assert!(has_key(&live_initial, "note-editor"));
+    assert!(!has_key(&live_initial, "btn-source-mode-badge"));
+    assert!(!has_key(&live_initial, "btn-mode-preview"));
 
-    let after_typing = load_tree(&env.tree_at_file(&tree_path, 2));
+    let source_mode = load_tree(&env.tree_at_file(&tree_path, 1));
+    assert!(has_key(&source_mode, "note-editor"));
+    assert!(has_key(&source_mode, "btn-source-mode-badge"));
+
+    let back_to_live = load_tree(&env.tree_at_file(&tree_path, 2));
+    assert!(has_key(&back_to_live, "note-editor"));
+    assert!(!has_key(&back_to_live, "btn-source-mode-badge"));
+
+    let after_typing = load_tree(&env.tree_at_file(&tree_path, 3));
     assert!(
         !has_key(&after_typing, "modal-shortcuts-help"),
         "typing '?' inside editor must not open shortcuts modal"
@@ -87,29 +91,33 @@ fn editor_modes_task_toggle_shortcuts_and_theme_persistence() {
     );
 
     assert!(!has_key(
-        &load_tree(&env.tree_at_file(&tree_path, 3)),
-        "vault-sidebar"
-    ));
-    assert!(has_key(
         &load_tree(&env.tree_at_file(&tree_path, 4)),
         "vault-sidebar"
     ));
+    assert!(has_key(
+        &load_tree(&env.tree_at_file(&tree_path, 5)),
+        "vault-sidebar"
+    ));
 
-    let theme_tree = load_tree(&env.tree_at_file(&tree_path, 5));
+    let theme_tree = load_tree(&env.tree_at_file(&tree_path, 6));
     assert!(has_text(&theme_tree, "Default Theme"));
 
-    let shortcuts_open = load_tree(&env.tree_at_file(&tree_path, 6));
+    let shortcuts_open = load_tree(&env.tree_at_file(&tree_path, 7));
     assert!(has_key(&shortcuts_open, "modal-shortcuts-help"));
     assert!(has_text(&shortcuts_open, "Keyboard Shortcuts"));
+    assert!(has_text(
+        &shortcuts_open,
+        "Toggle Live Preview / Source Mode"
+    ));
 
-    let shortcuts_closed = load_tree(&env.tree_at_file(&tree_path, 7));
+    let shortcuts_closed = load_tree(&env.tree_at_file(&tree_path, 8));
     assert!(!has_key(&shortcuts_closed, "modal-shortcuts-help"));
 
     // Verify saved Markdown contains toggled task checkbox and literal "jkd?"
     let saved = fs::read_to_string(vault_dir.join("sample.md")).expect("read sample.md");
     assert!(
         saved.contains("- [x] Task one"),
-        "clicking Preview checkbox must persist '- [x] Task one' to disk: {saved:?}"
+        "clicking Live Preview checkbox must persist '- [x] Task one' to disk: {saved:?}"
     );
     assert!(
         saved.contains("jkd?"),
