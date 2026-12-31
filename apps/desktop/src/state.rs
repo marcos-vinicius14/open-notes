@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use open_notes_core::index::{
 };
 use open_notes_core::markdown::{
     extract_links, extract_relative_markdown_targets, is_markdown_note_href, link_at_offset,
-    LinkKind, NotePropertyEntry,
+    split_frontmatter, LinkKind, NotePropertyEntry,
 };
 use open_notes_core::recent::{RecentVault, RecentVaultsStore};
 use open_notes_core::rewrite::{move_entry_with_rewrites, rename_entry_with_rewrites};
@@ -32,10 +33,14 @@ use crate::config::{
     ThemeId, ThemePreference, DEFAULT_FONT_SIZE, FONT_SIZE_PRESETS, MAX_INTERFACE_SCALE,
     MIN_INTERFACE_SCALE,
 };
+use crate::live_preview::{
+    build_live_preview, LivePreviewCache, LivePreviewCacheKey, LivePreviewInput, LivePreviewPlan,
+};
 use crate::markdown_utils::{
     apply_markdown_format, extract_markdown_image_urls, resolve_relative_vault_path,
     restore_line_endings, split_crlf, toggle_task_checkbox, FormatAction,
 };
+use crate::theme::CajueiroPalette;
 
 pub const AUTOSAVE_WAKE: WakeKey = WakeKey::new(1);
 pub const AUTOSAVE_DELAY_SECS: f64 = 0.5;
@@ -91,7 +96,7 @@ pub const ALL_PALETTE_COMMANDS: &[PaletteCommandDef] = &[
     PaletteCommandDef {
         command: PaletteCommand::ToggleEditorMode,
         id: "toggle-editor-mode",
-        label: "Toggle Editor Mode (Source / Preview)",
+        label: "Toggle Source Mode",
         shortcut_hint: Some("Ctrl/Cmd+E"),
     },
     PaletteCommandDef {
@@ -164,9 +169,8 @@ pub const ALL_PALETTE_COMMANDS: &[PaletteCommandDef] = &[
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorMode {
+    LivePreview,
     Source,
-    Split,
-    Preview,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,6 +380,10 @@ pub struct AppState {
     pub active_note: Option<ActiveNote>,
     pub editor: TextEdit,
     pub editor_mode: EditorMode,
+    pub editor_focused: bool,
+    pub frontmatter_expanded: bool,
+    pub editor_revision: u64,
+    live_preview_cache: LivePreviewCache,
     pub save_status: SaveStatus,
     pub autosave_due_at: Option<f64>,
     pub sidebar_open: bool,
@@ -435,7 +443,11 @@ impl AppState {
             focused_tree_path: None,
             active_note: None,
             editor: new_note_editor(""),
-            editor_mode: EditorMode::Source,
+            editor_mode: EditorMode::LivePreview,
+            editor_focused: false,
+            frontmatter_expanded: false,
+            editor_revision: 0,
+            live_preview_cache: LivePreviewCache::default(),
             save_status: SaveStatus::Saved,
             autosave_due_at: None,
             sidebar_open: true,
@@ -671,9 +683,7 @@ impl AppState {
         self.expanded_folders.clear();
         self.focused_tree_path = self.visible_rows().first().map(|r| r.relative_path.clone());
         self.active_note = None;
-        self.editor = new_note_editor("");
-        self.editor_mode = EditorMode::Source;
-        self.save_status = SaveStatus::Saved;
+        self.reset_editor_for_note("", false);
         self.autosave_due_at = None;
         self.last_saved_at = None;
         self.vault_switcher_open = false;
@@ -758,7 +768,16 @@ impl AppState {
         }
     }
 
-    pub fn select_note(&mut self, relative_path: &str, tx: Option<&mut Tx>) -> bool {
+    fn reset_editor_for_note(&mut self, text: &str, focused: bool) {
+        self.editor = new_note_editor(text);
+        self.editor_mode = EditorMode::LivePreview;
+        self.editor_focused = focused;
+        self.frontmatter_expanded = false;
+        self.editor_revision = self.editor_revision.wrapping_add(1);
+        self.save_status = SaveStatus::Saved;
+    }
+
+    pub fn select_note(&mut self, relative_path: &str, mut tx: Option<&mut Tx>) -> bool {
         if self
             .active_note
             .as_ref()
@@ -767,7 +786,7 @@ impl AppState {
             self.focused_tree_path = Some(relative_path.to_string());
             return true;
         }
-        if !self.flush_save(tx) {
+        if !self.flush_save(tx.as_deref_mut()) {
             return false;
         }
         let Some(vault) = &self.vault else {
@@ -776,9 +795,12 @@ impl AppState {
         match vault.read_note(relative_path) {
             Ok(doc) => {
                 let (lf_text, uses_crlf) = split_crlf(&doc.content);
-                self.editor = new_note_editor(&lf_text);
-                self.editor_mode = EditorMode::Source;
-                self.save_status = SaveStatus::Saved;
+                self.reset_editor_for_note(&lf_text, false);
+                if let Some(tx) = tx {
+                    if tx.text_focused() {
+                        tx.blur();
+                    }
+                }
                 self.autosave_due_at = None;
                 self.last_saved_at = Some(Instant::now());
                 self.theme_dropdown_open = false;
@@ -808,11 +830,112 @@ impl AppState {
         if self.active_note.is_none() {
             return;
         }
+        self.editor_focused = true;
         self.save_status = SaveStatus::Unsaved;
         self.status_notice = None;
+        self.editor_revision = self.editor_revision.wrapping_add(1);
         self.link_revision = self.link_revision.wrapping_add(1);
         self.autosave_due_at = Some(tx.clock() + AUTOSAVE_DELAY_SECS);
         tx.wake_after_key(AUTOSAVE_WAKE, AUTOSAVE_DELAY);
+    }
+
+    pub fn on_editor_focus_change(&mut self, focused: bool) {
+        self.editor_focused = focused;
+        if !focused {
+            self.frontmatter_expanded = false;
+        }
+    }
+
+    pub fn on_editor_selection_change(&mut self) {
+        self.editor_focused = true;
+        if !self.frontmatter_expanded {
+            return;
+        }
+        let (Some(_), body) = split_frontmatter(&self.editor.text) else {
+            self.frontmatter_expanded = false;
+            return;
+        };
+        let fm_end = self.editor.text.len().saturating_sub(body.len());
+        if self.editor.anchor >= fm_end && self.editor.focus >= fm_end {
+            self.frontmatter_expanded = false;
+        }
+    }
+
+    pub fn expand_frontmatter(&mut self, tx: Option<&mut Tx>) {
+        if self.active_note.is_none() {
+            return;
+        }
+        let (Some(_), _) = split_frontmatter(&self.editor.text) else {
+            return;
+        };
+        self.frontmatter_expanded = true;
+        self.editor_focused = true;
+        let caret = self
+            .editor
+            .text
+            .find('\n')
+            .map_or(0, |nl| (nl + 1).min(self.editor.text.len()));
+        self.editor.set_selection(caret, caret);
+        if let Some(tx) = tx {
+            tx.focus("note-editor", true);
+        }
+    }
+
+    pub fn collapse_frontmatter(&mut self) {
+        self.frontmatter_expanded = false;
+        if let (Some(_), body) = split_frontmatter(&self.editor.text) {
+            let fm_end = self.editor.text.len().saturating_sub(body.len());
+            if self.editor.anchor < fm_end || self.editor.focus < fm_end {
+                let target = fm_end.min(self.editor.text.len());
+                self.editor.set_selection(target, target);
+            }
+        }
+    }
+
+    pub fn focus_editor_at_offset(&mut self, offset: usize, tx: Option<&mut Tx>) {
+        if self.active_note.is_none() {
+            return;
+        }
+        let mut clamped = offset.min(self.editor.text.len());
+        while clamped > 0 && !self.editor.text.is_char_boundary(clamped) {
+            clamped -= 1;
+        }
+        self.editor.set_selection(clamped, clamped);
+        self.editor_focused = true;
+        if let Some(tx) = tx {
+            tx.focus("note-editor", true);
+        }
+    }
+
+    pub fn live_preview_plan(
+        &self,
+        theme_id: ThemeId,
+        pal: &CajueiroPalette,
+    ) -> Rc<LivePreviewPlan> {
+        let key = LivePreviewCacheKey {
+            editor_revision: self.editor_revision,
+            text_len: self.editor.text.len(),
+            selection: self.editor.anchor..self.editor.focus,
+            editor_focused: self.editor_focused,
+            frontmatter_expanded: self.frontmatter_expanded,
+            link_revision: self.link_revision,
+            theme_id,
+            accent: self.preferences.accent_color,
+            font_size: self.preferences.font_size,
+        };
+        self.live_preview_cache.get_or_build(key, || {
+            let link_map = self.compute_preview_link_map();
+            let input = LivePreviewInput {
+                text: &self.editor.text,
+                selection: self.editor.anchor..self.editor.focus,
+                editor_focused: self.editor_focused,
+                frontmatter_expanded: self.frontmatter_expanded,
+                base_font_size: self.preferences.font_size as f32,
+                palette: *pal,
+                link_map: &link_map,
+            };
+            build_live_preview(&input)
+        })
     }
 
     pub fn poll(&mut self, now_s: f64, tx: &mut Tx) -> bool {
@@ -886,11 +1009,11 @@ impl AppState {
             return;
         }
         self.editor_mode = match self.editor_mode {
-            EditorMode::Source | EditorMode::Split => {
+            EditorMode::LivePreview => EditorMode::Source,
+            EditorMode::Source => {
                 self.preload_active_images();
-                EditorMode::Preview
+                EditorMode::LivePreview
             }
-            EditorMode::Preview => EditorMode::Source,
         };
     }
 
@@ -899,13 +1022,13 @@ impl AppState {
             return;
         }
         self.editor_mode = mode;
-        if matches!(mode, EditorMode::Preview | EditorMode::Split) {
+        if mode == EditorMode::LivePreview {
             self.preload_active_images();
         }
     }
 
     pub fn apply_format_action(&mut self, action: FormatAction, tx: Option<&mut Tx>) {
-        if self.active_note.is_none() || self.editor_mode == EditorMode::Preview {
+        if self.active_note.is_none() {
             return;
         }
         let (updated, sel_start, sel_end) = apply_markdown_format(
@@ -916,10 +1039,12 @@ impl AppState {
         );
         self.editor.replace_text_recorded(&updated);
         self.editor.set_selection(sel_start, sel_end);
+        self.editor_focused = true;
         if let Some(tx) = tx {
             self.on_editor_changed(tx);
             tx.focus("note-editor", true);
         } else {
+            self.editor_revision = self.editor_revision.wrapping_add(1);
             self.save_status = SaveStatus::Unsaved;
         }
     }
@@ -932,6 +1057,7 @@ impl AppState {
         let prev_focus = self.editor.focus.min(updated.len());
         self.editor.replace_text_recorded(&updated);
         self.editor.set_selection(prev_anchor, prev_focus);
+        self.editor_revision = self.editor_revision.wrapping_add(1);
         self.save_status = SaveStatus::Unsaved;
         self.flush_save(None);
     }
@@ -1015,9 +1141,7 @@ impl AppState {
                         self.inline_action = InlineTreeAction::None;
                         self.refresh_tree();
                         let (lf_text, uses_crlf) = split_crlf(&doc.content);
-                        self.editor = new_note_editor(&lf_text);
-                        self.editor_mode = EditorMode::Source;
-                        self.save_status = SaveStatus::Saved;
+                        self.reset_editor_for_note(&lf_text, true);
                         self.autosave_due_at = None;
                         self.last_saved_at = Some(Instant::now());
                         self.active_note = Some(ActiveNote {
@@ -1258,9 +1382,7 @@ impl AppState {
                     .is_some_and(|n| path_affected(&n.relative_path, &target_path));
                 if affects_active {
                     self.active_note = None;
-                    self.editor = new_note_editor("");
-                    self.editor_mode = EditorMode::Source;
-                    self.save_status = SaveStatus::Saved;
+                    self.reset_editor_for_note("", false);
                     self.autosave_due_at = None;
                     self.last_saved_at = None;
                     if let Some(tx) = tx {
@@ -1647,6 +1769,7 @@ impl AppState {
                         let path = doc.relative_path;
                         let opened = self.select_note(&path, tx.as_deref_mut());
                         if opened {
+                            self.editor_focused = true;
                             if let Some(tx_ref) = tx {
                                 tx_ref.focus_when_shown("note-editor", true);
                             }
@@ -1705,6 +1828,7 @@ impl AppState {
             let prev_focus = self.editor.focus.min(lf_text.len());
             self.editor = new_note_editor(&lf_text);
             self.editor.set_selection(prev_anchor, prev_focus);
+            self.editor_revision = self.editor_revision.wrapping_add(1);
             self.save_status = SaveStatus::Saved;
             self.autosave_due_at = None;
             self.active_note = Some(ActiveNote {
@@ -1819,9 +1943,8 @@ impl AppState {
     pub fn open_quick_switcher_entry(&mut self, relative_path: &str, tx: Option<&mut Tx>) {
         self.active_modal = ActiveModal::None;
         let mut tx_opt = tx;
-        if self.select_note(relative_path, tx_opt.as_deref_mut())
-            && self.editor_mode == EditorMode::Source
-        {
+        if self.select_note(relative_path, tx_opt.as_deref_mut()) {
+            self.editor_focused = true;
             if let Some(tx) = tx_opt {
                 tx.focus_when_shown("note-editor", true);
             }
@@ -1864,10 +1987,9 @@ impl AppState {
                 | PaletteCommand::ToggleBacklinksPanel
                 | PaletteCommand::VaultSettings
                 | PaletteCommand::RebuildIndex => has_vault,
-                PaletteCommand::ToggleEditorMode | PaletteCommand::SaveNote => has_note,
-                PaletteCommand::FollowLinkAtCursor => {
-                    has_note && matches!(self.editor_mode, EditorMode::Source | EditorMode::Split)
-                }
+                PaletteCommand::ToggleEditorMode
+                | PaletteCommand::SaveNote
+                | PaletteCommand::FollowLinkAtCursor => has_note,
                 PaletteCommand::SwitchOpenVault
                 | PaletteCommand::ThemeLight
                 | PaletteCommand::ThemeDark
@@ -1994,6 +2116,7 @@ impl AppState {
         if !snippets.is_empty() {
             let insertion = snippets.join("\n");
             self.editor.insert(&insertion);
+            self.editor_revision = self.editor_revision.wrapping_add(1);
             self.save_status = SaveStatus::Unsaved;
             let ok = self.flush_save(tx);
             self.refresh_tree();
@@ -2018,6 +2141,7 @@ impl AppState {
         match vault.save_attachment_bytes(&note_path, img.png(), None, Some("image/png")) {
             Ok(saved) => {
                 self.editor.insert(&saved.markdown);
+                self.editor_revision = self.editor_revision.wrapping_add(1);
                 self.save_status = SaveStatus::Unsaved;
                 self.flush_save(tx);
                 self.refresh_tree();
@@ -2141,9 +2265,7 @@ impl AppState {
             self.settings_dropdown_open = None;
             if restore_editor {
                 if let Some(tx) = tx {
-                    if self.active_note.is_some()
-                        && matches!(self.editor_mode, EditorMode::Source | EditorMode::Split)
-                    {
+                    if self.active_note.is_some() {
                         tx.focus("note-editor", true);
                     } else {
                         tx.focus("root", true);
@@ -2515,7 +2637,7 @@ mod tests {
     }
 
     #[test]
-    fn toggle_editor_mode_switches_split_and_source_to_preview() {
+    fn toggle_editor_mode_switches_between_live_preview_and_source() {
         let tmp = TempDir::new().expect("tempdir");
         let vault_dir = tmp.path().join("Vault");
         let mut state = make_test_state(&tmp, Box::new(OsTrashProvider));
@@ -2528,13 +2650,12 @@ mod tests {
             .expect("create note");
         state.refresh_tree();
         assert!(state.select_note(&note.relative_path, None));
+        assert_eq!(state.editor_mode, EditorMode::LivePreview);
 
-        state.set_editor_mode(EditorMode::Split);
-        assert_eq!(state.editor_mode, EditorMode::Split);
-        state.toggle_editor_mode();
-        assert_eq!(state.editor_mode, EditorMode::Preview);
         state.toggle_editor_mode();
         assert_eq!(state.editor_mode, EditorMode::Source);
+        state.toggle_editor_mode();
+        assert_eq!(state.editor_mode, EditorMode::LivePreview);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use rune::{el, row, text, Cursor, El};
 use rune_kit::Kit;
 
 use crate::markdown_utils::count_words;
-use crate::state::AppState;
+use crate::state::{AppState, EditorMode};
 use crate::theme::{theme_meta, CajueiroPalette};
 use crate::ui::icons::{svg_icon, CLOUD, MINUS, PLUS};
 
@@ -123,6 +123,27 @@ pub fn status_bar(
                 .key("status-notice")
                 .font(kit.ty.small)
                 .color(pal.leaf),
+        );
+    }
+
+    if s.active_note.is_some() && s.editor_mode == EditorMode::Source {
+        center_row = center_row.child(
+            el().key("btn-source-mode-badge")
+                .role("button")
+                .label("Source Mode — click to return to Live Preview")
+                .focusable(true)
+                .focus_ring(2.0, 0.0, pal.accent)
+                .px(8.0)
+                .py(2.0)
+                .radius(5.0)
+                .fill(pal.accent_subtle)
+                .border(1.0, pal.accent)
+                .hover(pal.bg_hover)
+                .cursor(Cursor::Pointer)
+                .child(text("Source").font(kit.ty.small).color(pal.accent))
+                .on_press(|state: &mut AppState| {
+                    state.set_editor_mode(EditorMode::LivePreview);
+                }),
         );
     }
 
