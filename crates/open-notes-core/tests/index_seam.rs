@@ -471,3 +471,214 @@ fn vault_config_defaults_protected_paths_and_preserves_unknown_keys() {
     assert!(updated.protected_paths.is_empty());
     assert!(updated.extra.contains_key("customPlugin"));
 }
+
+#[test]
+fn frontmatter_properties_aliases_tags_and_malformed_yaml_are_indexed_safely() {
+    let tmp = TempDir::new().expect("tempdir");
+    let vault = Vault::create(tmp.path()).expect("create vault");
+
+    let arch_raw = concat!(
+        "---\n",
+        "title: System Architecture\n",
+        "aliases:\n",
+        "  - ADR-Core\n",
+        "  - Arch Overview\n",
+        "tags: [Study/Rust, Architecture]\n",
+        "status: approved\n",
+        "priority: 1\n",
+        "reviewed: true\n",
+        "authors:\n",
+        "  - Alice\n",
+        "  - Bob\n",
+        "meta:\n",
+        "  quarter: Q4\n",
+        "---\n\n",
+        "# Architecture\n\n",
+        "Inline #study/rust/async and `#ignored-inline` and ``#double-backtick`` and [Jump](#anchor-ignored) and https://example.com#frag and #123.\n",
+        "Bad slashes #/lead #trail/ #dup//slash.\n",
+        "    #indented-code-tag\n",
+        "\t#tab-code-tag\n\n",
+        "```rust\n",
+        "let x = \"#ignored-fence\";\n",
+        "```\n",
+    );
+    write_file(&tmp.path().join("arch.md"), arch_raw.as_bytes());
+
+    let singular_raw =
+        "---\r\ntag: Study\r\nalias: QuickRef\r\nowner: Marcos\r\n---\r\n\r\nBody text.\r\n";
+    write_file(&tmp.path().join("singular.md"), singular_raw.as_bytes());
+
+    let malformed_raw =
+        "---\ntags: [unterminated\nstatus: : broken:\n---\n\nStill searchable zephyr.\n";
+    write_file(&tmp.path().join("malformed.md"), malformed_raw.as_bytes());
+
+    // Protected note must stay completely excluded from tags, aliases, properties, and search.
+    let cfg_path = tmp.path().join(".open-notes/config.json");
+    fs::write(
+        &cfg_path,
+        r#"{ "schemaVersion": 1, "attachmentsFolder": "attachments", "protectedPaths": ["secret"] }"#,
+    )
+    .expect("write config");
+    write_file(
+        &tmp.path().join("secret/hidden.md"),
+        b"---\ntags: [study/secret]\naliases: [SecretAlias]\nstatus: classified\n---\n\n#study/secret",
+    );
+
+    let mut index = VaultIndex::open(&vault).expect("open index");
+    assert_eq!(INDEX_SCHEMA_VERSION, 2);
+    let stats = index.scan(&vault).expect("scan");
+    assert_eq!(stats.total, 3);
+
+    // Raw frontmatter on disk is completely untouched (verbatim).
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("arch.md")).unwrap(),
+        arch_raw
+    );
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("malformed.md")).unwrap(),
+        malformed_raw
+    );
+
+    // Malformed YAML still indexes note body and returns empty properties.
+    let malformed_hits = index.search("zephyr", 10).expect("search malformed");
+    assert_eq!(malformed_hits.len(), 1);
+    assert_eq!(malformed_hits[0].relative_path, "malformed.md");
+    assert!(index
+        .get_note_properties("malformed.md")
+        .expect("malformed props")
+        .is_empty());
+
+    // Search finds Note Aliases and custom property values via FTS5.
+    let alias_hits = index.search("ADR-Core", 10).expect("search alias");
+    assert_eq!(alias_hits.len(), 1);
+    assert_eq!(alias_hits[0].relative_path, "arch.md");
+
+    let singular_alias = index.search("QuickRef", 10).expect("search singular alias");
+    assert_eq!(singular_alias.len(), 1);
+    assert_eq!(singular_alias[0].relative_path, "singular.md");
+
+    let prop_hits = index.search("approved", 10).expect("search property value");
+    assert_eq!(prop_hits.len(), 1);
+    assert_eq!(prop_hits[0].relative_path, "arch.md");
+
+    // Protected note alias/property/tag are completely invisible.
+    assert!(index.search("SecretAlias", 10).unwrap().is_empty());
+    assert!(index.search("#study/secret", 10).unwrap().is_empty());
+
+    // Structured properties preserve key order and exclude tags/tag.
+    let props = index.get_note_properties("arch.md").expect("arch props");
+    let keys: Vec<&str> = props.iter().map(|p| p.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec!["title", "aliases", "status", "priority", "reviewed", "authors", "meta"]
+    );
+    assert_eq!(props[2].values, vec!["approved"]);
+    assert_eq!(props[3].values, vec!["1"]);
+    assert_eq!(props[4].values, vec!["true"]);
+    assert_eq!(props[5].values, vec!["Alice", "Bob"]);
+    assert!(props[6].values[0].contains("Q4"));
+
+    // Hierarchical tag tree has deduplicated aggregated counts and excludes bad/code/protected tags.
+    let tree = index.list_tag_tree().expect("tag tree");
+    let root_names: Vec<(&str, usize)> = tree
+        .iter()
+        .map(|n| (n.full_tag.as_str(), n.note_count))
+        .collect();
+    assert_eq!(root_names, vec![("architecture", 1), ("study", 2)]);
+    let study = &tree[1];
+    assert_eq!(study.children.len(), 1);
+    assert_eq!(study.children[0].full_tag, "study/rust");
+    assert_eq!(study.children[0].note_count, 1);
+    assert_eq!(study.children[0].children.len(), 1);
+    assert_eq!(study.children[0].children[0].full_tag, "study/rust/async");
+    assert_eq!(study.children[0].children[0].note_count, 1);
+}
+
+#[test]
+fn hierarchical_tag_search_supports_hash_and_tag_prefix_alone_and_with_text() {
+    let tmp = TempDir::new().expect("tempdir");
+    let vault = Vault::create(tmp.path()).expect("create vault");
+
+    write_file(
+        &tmp.path().join("rust-async.md"),
+        b"---\ntags: [study/rust/async]\n---\nTokio runtime guide.",
+    );
+    write_file(
+        &tmp.path().join("rust-basics.md"),
+        b"Ownership rules #Study/Rust and #backend.",
+    );
+    write_file(
+        &tmp.path().join("study-root.md"),
+        b"General #study overview.",
+    );
+    write_file(
+        &tmp.path().join("sibling-prefix.md"),
+        b"Unrelated #study-notes topic.",
+    );
+
+    let mut index = VaultIndex::open(&vault).expect("open index");
+    index.scan(&vault).expect("scan");
+
+    // Parent tag matches self + descendants, never sibling prefix #study-notes.
+    let study_hits: Vec<String> = index
+        .search("#study", 10)
+        .expect("search #study")
+        .into_iter()
+        .map(|r| r.relative_path)
+        .collect();
+    assert_eq!(
+        study_hits,
+        vec!["rust-async.md", "rust-basics.md", "study-root.md"]
+    );
+
+    // tag: syntax works identically and case-insensitively.
+    let rust_hits: Vec<String> = index
+        .search("tag:STUDY/RUST", 10)
+        .expect("search tag:STUDY/RUST")
+        .into_iter()
+        .map(|r| r.relative_path)
+        .collect();
+    assert_eq!(rust_hits, vec!["rust-async.md", "rust-basics.md"]);
+
+    // Combined tag + free text narrows cleanly.
+    let combined = index
+        .search("#study/rust tokio", 10)
+        .expect("search combined");
+    assert_eq!(combined.len(), 1);
+    assert_eq!(combined[0].relative_path, "rust-async.md");
+
+    // Multiple tags require all tags (AND semantics).
+    let multi = index
+        .search("#study #backend", 10)
+        .expect("search multi-tag");
+    assert_eq!(multi.len(), 1);
+    assert_eq!(multi[0].relative_path, "rust-basics.md");
+}
+
+#[test]
+fn schema_v1_index_automatically_rebuilds_to_v2_without_data_loss() {
+    let tmp = TempDir::new().expect("tempdir");
+    let vault = Vault::create(tmp.path()).expect("create vault");
+    write_file(
+        &tmp.path().join("note.md"),
+        b"---\ntags: [migration]\n---\nHello v2.",
+    );
+
+    // Seed a legacy v1 SQLite database.
+    let idx_path = VaultIndex::index_path(&vault);
+    fs::create_dir_all(idx_path.parent().unwrap()).expect("create local dir");
+    {
+        let conn = Connection::open(&idx_path).expect("open legacy sqlite");
+        conn.execute_batch(
+            "CREATE TABLE notes (relative_path TEXT PRIMARY KEY, title TEXT NOT NULL, mtime_ns INTEGER NOT NULL, size_bytes INTEGER NOT NULL, content_hash TEXT NOT NULL);
+             CREATE VIRTUAL TABLE notes_fts USING fts5(title, relative_path, body);
+             PRAGMA user_version = 1;",
+        )
+        .expect("seed v1 schema");
+    }
+
+    let mut index = VaultIndex::open(&vault).expect("reopen triggers v2 rebuild");
+    let stats = index.scan(&vault).expect("scan after v2 rebuild");
+    assert_eq!(stats.indexed, 1);
+    assert_eq!(index.search("#migration", 10).unwrap().len(), 1);
+}
