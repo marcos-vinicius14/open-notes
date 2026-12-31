@@ -4,9 +4,9 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] External create/edit/rename/delete of `.md` files updates the **Index** without restarting
-- [ ] An open **Note** without unsaved edits reloads automatically after an external change
-- [ ] An open **Note** with unsaved edits shows a conflict banner offering keep-local or reload-from-disk; nothing is overwritten silently
-- [ ] Core seam tests modify real temporary **Vaults** externally; UI seam tests cover the conflict banner
+- [x] External create/edit/rename/delete of `.md` files updates the **Index** without restarting
+- [x] An open **Note** without unsaved edits reloads automatically after an external change
+- [x] An open **Note** with unsaved edits shows a conflict banner offering keep-local or reload-from-disk; nothing is overwritten silently
+- [x] Core seam tests modify real temporary **Vaults** externally; UI seam tests cover the conflict banner
