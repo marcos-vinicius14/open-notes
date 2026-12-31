@@ -54,6 +54,9 @@ pub enum CoreError {
     #[error("index error: {0}")]
     Index(String),
 
+    #[error("watcher error: {0}")]
+    Watcher(String),
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -78,6 +81,7 @@ impl CoreError {
             Self::InvalidUtf8(_) => "INVALID_UTF8",
             Self::ConfigCorrupted { .. } => "CONFIG_CORRUPTED",
             Self::Index(_) => "INDEX_ERROR",
+            Self::Watcher(_) => "WATCHER_ERROR",
             Self::Io(_) => "IO_ERROR",
         }
     }

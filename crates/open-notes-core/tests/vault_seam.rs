@@ -754,3 +754,34 @@ fn save_attachments_creates_folder_lazily_avoids_collisions_and_builds_relative_
         b"webp-data"
     );
 }
+
+#[test]
+fn write_note_creating_parents_recreates_missing_folders_and_rejects_invalid_parents() {
+    let dir = TempDir::new().unwrap();
+    let vault = Vault::create(dir.path()).unwrap();
+
+    vault
+        .write_note_creating_parents("deep/nested/recovered.md", "# Recovered\r\n")
+        .expect("write note creating missing parents");
+    assert_eq!(
+        fs::read(dir.path().join("deep/nested/recovered.md")).unwrap(),
+        b"# Recovered\r\n"
+    );
+
+    assert!(vault
+        .write_note_creating_parents(".hidden/secret.md", "nope")
+        .is_err());
+    assert!(vault
+        .write_note_creating_parents("../escape/note.md", "nope")
+        .is_err());
+
+    #[cfg(unix)]
+    {
+        let outside = TempDir::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("outlink")).unwrap();
+        assert!(vault
+            .write_note_creating_parents("outlink/sub/escape.md", "nope")
+            .is_err());
+        assert!(!outside.path().join("sub").exists());
+    }
+}

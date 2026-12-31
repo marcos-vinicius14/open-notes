@@ -535,6 +535,57 @@ impl VaultIndex {
         Ok(())
     }
 
+    /// Atomically applies a batch of incremental Note upserts and removals in a single
+    /// SQLite transaction, respecting Protected Notes and attachments exclusions, and
+    /// re-resolves links once at the end.
+    pub(crate) fn apply_incremental_changes(
+        &mut self,
+        vault: &Vault,
+        upserts: &[String],
+        removals: &[String],
+    ) -> Result<(usize, usize), CoreError> {
+        if upserts.is_empty() && removals.is_empty() {
+            return Ok((0, 0));
+        }
+
+        let filters = load_index_filters(vault)?;
+        let tx = self.conn.transaction().map_err(map_sql)?;
+
+        let mut removed_count = 0usize;
+        for rel in removals {
+            let deleted = delete_row_counted(&tx, rel)?;
+            if deleted {
+                removed_count += 1;
+            }
+        }
+
+        let mut upserted_count = 0usize;
+        for rel in upserts {
+            let Some(candidate) = resolve_eligible_note(vault.root(), rel, &filters) else {
+                if delete_row_counted(&tx, rel)? {
+                    removed_count += 1;
+                }
+                continue;
+            };
+            let Some((raw_content, content_hash)) = read_note_body_and_hash(&candidate.abs_path)
+            else {
+                if delete_row_counted(&tx, rel)? {
+                    removed_count += 1;
+                }
+                continue;
+            };
+            upsert_row(&tx, &candidate, &content_hash, &raw_content)?;
+            upserted_count += 1;
+        }
+
+        if upserted_count > 0 || removed_count > 0 {
+            re_resolve_all_links(&tx)?;
+        }
+
+        tx.commit().map_err(map_sql)?;
+        Ok((upserted_count, removed_count))
+    }
+
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>, CoreError> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -1437,13 +1488,19 @@ fn delete_note_metadata(conn: &Connection, relative_path: &str) -> Result<(), Co
 }
 
 fn delete_row(conn: &Connection, relative_path: &str) -> Result<(), CoreError> {
-    delete_note_metadata(conn, relative_path)?;
-    conn.execute(
-        "DELETE FROM notes WHERE relative_path = ?1",
-        params![relative_path],
-    )
-    .map_err(map_sql)?;
+    let _ = delete_row_counted(conn, relative_path)?;
     Ok(())
+}
+
+fn delete_row_counted(conn: &Connection, relative_path: &str) -> Result<bool, CoreError> {
+    delete_note_metadata(conn, relative_path)?;
+    let affected = conn
+        .execute(
+            "DELETE FROM notes WHERE relative_path = ?1",
+            params![relative_path],
+        )
+        .map_err(map_sql)?;
+    Ok(affected > 0)
 }
 
 fn collect_candidates(
