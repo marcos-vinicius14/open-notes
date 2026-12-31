@@ -265,31 +265,27 @@ fn preview_and_source_link_navigation_creation_protected_click_and_rename_move_r
         { "t": 0.10, "type": "tap", "key": "btn-welcome-open-vault" },
         { "t": 0.22, "type": "file-dialog", "paths": [vault_dir.to_string_lossy()] },
 
-        // Open hub.md and switch to Preview mode
+        // Open hub.md (defaults directly to Live Preview)
         { "t": 0.40, "type": "tap", "key": "tree-row-hub.md" },
-        { "t": 0.55, "type": "tap", "key": "btn-mode-preview" },
-        { "t": 0.72, "type": "mark", "name": "hub-preview" },
+        { "t": 0.64, "type": "mark", "name": "hub-preview" },
 
         // Click unresolved wikilink [[fresh/New Concept]] -> creates fresh/New Concept.md & opens it
-        { "t": 0.85, "type": "tap", "key": "opennotes-wikilink:fresh/New Concept" },
-        { "t": 1.05, "type": "mark", "name": "after-create-from-link" },
+        { "t": 0.80, "type": "tap", "key": "opennotes-wikilink:fresh/New Concept" },
+        { "t": 1.02, "type": "mark", "name": "after-create-from-link" },
 
-        // Go back to hub.md in Preview and click resolved alias wikilink [[ADR-Core|Arch Core]]
+        // Go back to hub.md in Live Preview and click resolved alias wikilink [[ADR-Core|Arch Core]]
         { "t": 1.15, "type": "tap", "key": "tree-row-hub.md" },
-        { "t": 1.30, "type": "tap", "key": "btn-mode-preview" },
-        { "t": 1.45, "type": "tap", "key": "opennotes-wikilink:ADR-Core" },
-        { "t": 1.62, "type": "mark", "name": "after-nav-resolved-wikilink" },
+        { "t": 1.38, "type": "tap", "key": "opennotes-wikilink:ADR-Core" },
+        { "t": 1.58, "type": "mark", "name": "after-nav-resolved-wikilink" },
 
-        // Go back to hub.md in Preview and click resolved relative Markdown link [Guide](docs/architecture.md)
+        // Go back to hub.md in Live Preview and click resolved relative Markdown link [Guide](docs/architecture.md)
         { "t": 1.66, "type": "tap", "key": "tree-row-hub.md" },
-        { "t": 1.78, "type": "tap", "key": "btn-mode-preview" },
-        { "t": 1.92, "type": "tap", "key": "docs/architecture.md" },
+        { "t": 1.88, "type": "tap", "key": "docs/architecture.md" },
         { "t": 2.08, "type": "mark", "name": "after-nav-relative-link" },
 
-        // Go back to hub.md in Preview and click link to existing plain .md in protectedPaths
+        // Go back to hub.md in Live Preview and click link to existing plain .md in protectedPaths
         { "t": 2.18, "type": "tap", "key": "tree-row-hub.md" },
-        { "t": 2.30, "type": "tap", "key": "btn-mode-preview" },
-        { "t": 2.44, "type": "tap", "key": "opennotes-wikilink:secret/private" },
+        { "t": 2.40, "type": "tap", "key": "opennotes-wikilink:secret/private" },
         { "t": 2.60, "type": "mark", "name": "after-nav-protected-plain" },
 
         // Open source-nav.md, place cursor inside `[[cursor-created]]`, and press Ctrl/Cmd+Enter
@@ -346,19 +342,15 @@ fn preview_and_source_link_navigation_creation_protected_click_and_rename_move_r
         None,
     );
 
-    // 1. Preview tooltips distinguish resolved vs unresolved links
+    // 1. Live Preview renders interactive targets for resolved & unresolved links
     let hub_preview = load_tree(&env.tree_at_file(&tree_path, 0));
-    let resolved_el =
-        find_by_key(&hub_preview, "opennotes-wikilink:ADR-Core").expect("resolved wikilink");
-    assert_eq!(
-        resolved_el.get("help").and_then(|v| v.as_str()),
-        Some("docs/architecture.md")
+    assert!(
+        has_key(&hub_preview, "opennotes-wikilink:ADR-Core"),
+        "resolved wikilink target must be present in Live Preview"
     );
-    let unresolved_el = find_by_key(&hub_preview, "opennotes-wikilink:fresh/New Concept")
-        .expect("unresolved wikilink");
-    assert_eq!(
-        unresolved_el.get("help").and_then(|v| v.as_str()),
-        Some("Create Note: fresh/New Concept.md")
+    assert!(
+        has_key(&hub_preview, "opennotes-wikilink:fresh/New Concept"),
+        "unresolved wikilink target must be present in Live Preview"
     );
 
     // 2. Clicking unresolved link created fresh/New Concept.md on disk and opened it

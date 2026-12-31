@@ -1,26 +1,16 @@
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
 
 use common::{
-    assert_valid_png, find_by_key, has_key, has_text, load_tree, write_tiny_png, TestEnv,
+    assert_valid_png, find_by_key, has_key, has_text, load_tree, snap_target, write_tiny_png,
+    TestEnv,
 };
 use open_notes_core::vault::Vault;
 use serde_json::json;
 
-fn snap_target(env: &TestEnv, name: &str) -> PathBuf {
-    if let Ok(dir) = std::env::var("OPEN_NOTES_SNAP_DIR") {
-        let p = PathBuf::from(dir);
-        let _ = fs::create_dir_all(&p);
-        p.join(name)
-    } else {
-        env.path().join(name)
-    }
-}
-
 #[test]
-fn ui_refresh_split_toolbar_tags_sync_notice_zoom_and_settings() {
+fn ui_refresh_live_preview_toolbar_tags_sync_notice_zoom_and_settings() {
     let env = TestEnv::new();
     let vault_dir = env.path().join("open-notes-spike-vault");
     let vault = Vault::create(&vault_dir).expect("create vault");
@@ -59,7 +49,7 @@ fn ui_refresh_split_toolbar_tags_sync_notice_zoom_and_settings() {
     write_tiny_png(&clipboard_png);
 
     let snap_popover = snap_target(&env, "home-light-popover.png");
-    let snap_split_dark = snap_target(&env, "home-dark-split.png");
+    let snap_live_dark = snap_target(&env, "home-dark-live.png");
     let snap_settings = snap_target(&env, "settings-appearance.png");
 
     // Run 1: Verify sidebar controls, .md labels, untagged vs tagged tags bar,
@@ -92,10 +82,9 @@ fn ui_refresh_split_toolbar_tags_sync_notice_zoom_and_settings() {
         { "t": 1.76, "type": "tap", "key": "btn-paste-image" },
         { "t": 1.92, "type": "mark", "name": "after-paste-btn" },
 
-        // Open welcome.md (tagged -> tags bar visible), switch to Split mode
+        // Open welcome.md (tagged -> tags bar visible, Live Preview default with Frontmatter card)
         { "t": 2.04, "type": "tap", "key": "tree-row-welcome.md" },
-        { "t": 2.18, "type": "tap", "key": "btn-mode-split" },
-        { "t": 2.34, "type": "mark", "name": "split-view" },
+        { "t": 2.26, "type": "mark", "name": "live-view" },
 
         // Test Sync status bar popup
         { "t": 2.44, "type": "tap", "key": "btn-sync-status" },
@@ -107,17 +96,16 @@ fn ui_refresh_split_toolbar_tags_sync_notice_zoom_and_settings() {
         { "t": 2.88, "type": "mark", "name": "zoomed-110" },
         { "t": 2.98, "type": "tap", "key": "btn-zoom-out" },
 
-        // Open theme dropdown popover and capture snapshot in Preview mode
-        { "t": 3.10, "type": "tap", "key": "btn-mode-preview" },
-        { "t": 3.24, "type": "tap", "key": "btn-theme-dropdown" },
-        { "t": 3.40, "type": "mark", "name": "popover-open" }
+        // Open theme dropdown popover and capture snapshot in Live Preview
+        { "t": 3.16, "type": "tap", "key": "btn-theme-dropdown" },
+        { "t": 3.36, "type": "mark", "name": "popover-open" }
     ]);
 
     let (_out1, tree_path_1) = env.run_headless(
         "ui-refresh-1",
         &script_1,
         225,
-        Some("mark:qs-from-sidebar,mark:plain-open,mark:after-paste-btn,mark:split-view,mark:sync-modal,mark:zoomed-110,mark:popover-open"),
+        Some("mark:qs-from-sidebar,mark:plain-open,mark:after-paste-btn,mark:live-view,mark:sync-modal,mark:zoomed-110,mark:popover-open"),
         Some(&snap_popover),
     );
 
@@ -142,15 +130,19 @@ fn ui_refresh_split_toolbar_tags_sync_notice_zoom_and_settings() {
         "breadcrumb must include Vault name and .md extension"
     );
 
-    let split_tree = load_tree(&env.tree_at_file(&tree_path_1, 3));
+    let live_tree = load_tree(&env.tree_at_file(&tree_path_1, 3));
     assert!(
-        has_key(&split_tree, "note-editor") && has_key(&split_tree, "note-preview"),
-        "Split mode must render both note-editor and note-preview simultaneously"
+        has_key(&live_tree, "note-editor") && has_key(&live_tree, "frontmatter-card"),
+        "Live Preview must render note-editor and collapsed frontmatter-card by default"
     );
-    assert!(has_key(&split_tree, "tags-bar"));
-    assert!(has_key(&split_tree, "tag-chip-open-notes"));
-    assert!(has_key(&split_tree, "tag-chip-spike"));
-    assert!(has_key(&split_tree, "tag-chip-rust"));
+    assert!(
+        !has_key(&live_tree, "btn-mode-split") && !has_key(&live_tree, "btn-mode-preview"),
+        "3-mode header toggle must be removed"
+    );
+    assert!(has_key(&live_tree, "tags-bar"));
+    assert!(has_key(&live_tree, "tag-chip-open-notes"));
+    assert!(has_key(&live_tree, "tag-chip-spike"));
+    assert!(has_key(&live_tree, "tag-chip-rust"));
 
     let sync_tree = load_tree(&env.tree_at_file(&tree_path_1, 4));
     assert!(has_key(&sync_tree, "modal-sync-coming-soon"));
@@ -167,8 +159,8 @@ fn ui_refresh_split_toolbar_tags_sync_notice_zoom_and_settings() {
     let popover_tree = load_tree(&env.tree_at_file(&tree_path_1, 6));
     assert!(has_key(&popover_tree, "theme-popover"));
     assert!(
-        !has_key(&popover_tree, "formatting-toolbar"),
-        "formatting toolbar must be hidden in Preview mode"
+        has_key(&popover_tree, "formatting-toolbar"),
+        "formatting toolbar must remain visible in Live Preview"
     );
     assert!(has_key(&popover_tree, "status-summary"));
     assert_valid_png(&snap_popover);
@@ -189,24 +181,25 @@ fn ui_refresh_split_toolbar_tags_sync_notice_zoom_and_settings() {
     );
     assert!(vault_dir.join("custom-assets").is_dir());
 
-    // Run 2: Switch to Dark theme in Split mode & capture snapshot
+    // Run 2: Switch to Dark theme in Live Preview & capture snapshot
     let script_2 = json!([
         { "t": 0.25, "type": "tap", "key": "tree-row-welcome.md" },
-        { "t": 0.40, "type": "tap", "key": "btn-mode-split" },
-        { "t": 0.55, "type": "tap", "key": "btn-theme-dropdown" },
-        { "t": 0.68, "type": "tap", "key": "theme-option-open-notes-dark" },
-        { "t": 0.85, "type": "mark", "name": "dark-split" }
+        { "t": 0.45, "type": "tap", "key": "btn-theme-dropdown" },
+        { "t": 0.62, "type": "tap", "key": "theme-option-open-notes-dark" },
+        { "t": 0.85, "type": "mark", "name": "dark-live" }
     ]);
     let (_out2, tree_path_2) = env.run_headless(
         "ui-refresh-2",
         &script_2,
         70,
-        Some("mark:dark-split"),
-        Some(&snap_split_dark),
+        Some("mark:dark-live"),
+        Some(&snap_live_dark),
     );
-    let dark_split_tree = load_tree(&tree_path_2);
-    assert!(has_key(&dark_split_tree, "note-editor") && has_key(&dark_split_tree, "note-preview"));
-    assert_valid_png(&snap_split_dark);
+    let dark_live_tree = load_tree(&tree_path_2);
+    assert!(
+        has_key(&dark_live_tree, "note-editor") && has_key(&dark_live_tree, "frontmatter-card")
+    );
+    assert_valid_png(&snap_live_dark);
 
     // Run 3: Open 2-column Settings modal, navigate tabs, check About v0.1.0,
     // pick Forest Sage + Slate Blue, toggle breadcrumbs off, capture Settings snapshot.

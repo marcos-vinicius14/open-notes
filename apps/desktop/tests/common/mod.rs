@@ -151,6 +151,16 @@ pub fn write_tiny_pdf(path: &Path) {
     fs::write(path, TINY_PDF).expect("write tiny pdf");
 }
 
+pub fn snap_target(env: &TestEnv, name: &str) -> PathBuf {
+    if let Ok(dir) = std::env::var("OPEN_NOTES_SNAP_DIR") {
+        let p = PathBuf::from(dir);
+        let _ = fs::create_dir_all(&p);
+        p.join(name)
+    } else {
+        env.path().join(name)
+    }
+}
+
 pub fn assert_valid_png(path: &Path) {
     let bytes = fs::read(path).expect("read png");
     assert!(
