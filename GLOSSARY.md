@@ -17,8 +17,20 @@ A non-Markdown file (such as an image or PDF) stored inside a **Vault** and refe
 _Avoid_: Asset, Media, Resource
 
 **Frontmatter**:
-Portable metadata stored at the top of a **Note** for properties such as tags, aliases, and **Plugin** attributes.
+Portable metadata stored at the top of a **Note** for properties such as **Tags**, **Note Aliases**, and **Plugin** attributes.
 _Avoid_: Header, Metadata block, Properties
+
+**Tag**:
+A flat or hierarchical label declared in **Frontmatter** or inline within a **Note** to group **Notes** across folders.
+_Avoid_: Label, Category, Keyword
+
+**Note Alias**:
+An alternative name declared in a **Note**'s **Frontmatter** that identifies the **Note** in search and **Wikilink** resolution.
+_Avoid_: Nickname, Display text, Link alias
+
+**Wikilink**:
+A double-bracket reference from one **Note** to another **Note** in the same **Vault**, optionally carrying custom display text.
+_Avoid_: Wiki link, Page link, Link alias (for the display text)
 
 **Backlink**:
 An incoming reference to a **Note** from another **Note** in the same **Vault**.
